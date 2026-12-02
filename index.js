@@ -160,8 +160,9 @@ function baseAvailability(result) {
 export function classifyClaudeAvailability(result) {
   if (result.status === 200) return { state: 'ok', off: true }
   if (result.status === 400 && /adaptive thinking/i.test(result.message)) return { state: 'ok', off: false }
-  // StarAPI's Claude group answers an uncallable model with 404 model_not_found only.
-  if (result.status === 404 || result.errorType === 'model_not_found') return { state: 'missing' }
+  // Only an explicit model_not_found is absence. A plain 404 is an outage, as on Codex.
+  if (result.errorType === 'model_not_found' || (result.status === 404 && /model[_ ]not[_ ]found/i.test(result.message ?? ''))) return { state: 'missing' }
+  if (result.status === 404) return { state: 'unknown', reason: 'HTTP 404' }
   return baseAvailability(result)
 }
 
@@ -248,6 +249,7 @@ export function buildClaudeEntry(probe) {
     id: probe.id,
     name: probe.id,
     input: ['text', 'image'],
+    contextWindow: claudeContextWindow(probe.id),
     maxTokens: probe.cap ?? known?.maxTokens ?? FALLBACK_OUTPUT_CAP,
     reasoningEfforts: claudeEfforts(probe.id, probe.off ?? known?.off ?? false),
   }
@@ -298,6 +300,13 @@ export function claudeRepairReasons(profile) {
   const reasons = []
   if (profile.api !== 'anthropic-messages') reasons.push('protocol')
   else if (profile.compat?.forceAdaptiveThinking !== true) reasons.push('adaptive')
+  const models = Array.isArray(profile.models) ? profile.models : []
+  // A missing window uses DSH's 1M fallback. That matches the catalog except for 4.5.
+  if (models.some((model) => {
+    const expected = claudeContextWindow(String(model?.id ?? ''))
+    const actual = typeof model?.contextWindow === 'number' ? model.contextWindow : 1_000_000
+    return actual !== expected
+  })) reasons.push('context')
   return reasons
 }
 
@@ -342,8 +351,12 @@ export function rcCodexRepairReasons(profile) {
   return reasons
 }
 
-/** RC Claude context window: pi-ai's Anthropic catalog gives the 4-5 generation 200K, newer models 1M. */
-function rcContextWindow(id) {
+/**
+ * Context window from the installed pi-ai 1.3.0 Anthropic catalog, not a relay
+ * measurement. The 4.5 generation is 200K; every newer Claude id in that catalog
+ * is 1M. DSH otherwise assumes 1M, which is wrong for an unwritten 4.5 model.
+ */
+export function claudeContextWindow(id) {
   return /(?:opus|sonnet|haiku)-4[.-]5/.test(id) ? 200_000 : 1_000_000
 }
 
@@ -353,10 +366,11 @@ export function buildRcEntry(probe) {
     id: probe.id,
     name: probe.id,
     input: ['text', 'image'],
-    contextWindow: rcContextWindow(probe.id),
+    contextWindow: claudeContextWindow(probe.id),
     maxTokens: probe.cap ?? 128_000,
     // api.site accepts every effort level; "off"/none is fake (runs as the default), so it is never offered.
-    reasoningEfforts: codexEfforts(probe.xhigh ?? true, probe.max ?? true),
+    // An unconfirmed probe must not invent xhigh/max. low/medium/high remain the measured RC baseline.
+    reasoningEfforts: codexEfforts(probe.xhigh === true, probe.max === true),
   }
 }
 
@@ -862,7 +876,7 @@ export function apply(ctx, config) {
       passed: !failed,
       model,
       effort: effort ?? profile.reasoning ?? null,
-      text: text.trim().slice(0, 200),
+      text: redact(text).trim().slice(0, 200),
       thought,
       ms: Date.now() - started,
       failure: failed ? { code: finish?.failure?.code ?? 'NO_FINISH', message: redact(finish?.failure?.message ?? 'the stream ended without a finish chunk') } : null,

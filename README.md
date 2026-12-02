@@ -61,7 +61,7 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 | `compat.allowEmptySignature` | `true` | — | — | — |
 | 思考級別 | 實測（新模型冇 `off`） | 實測（冇 `off`/`minimal`） | 實測（冇 `off`，`none` 係假關） | 實測回傳級別（`off` 只喺真關嘅模型，送 `none`） |
 | 最大輸出 | 實測（128K 向下試） | 128K | 實測（128K 向下試） | 實測（128K 向下試） |
-| 上下文 | DSH 預設 1M | 272K | 4-5 代 200K，其餘 1M | 272K |
+| 上下文 | pi-ai 目錄：4.5 代 200K，其餘 1M | 272K（目錄冇嘅新型號都用呢個 fallback） | 4.5 代 200K，其餘 1M | 272K |
 | 模型清單 | 略過調用唔到嘅 | 略過調用唔到嘅 + 圖像模型 | 略過 404 嘅 | 略過 404 嘅 + 工具模型 |
 
 ## 安裝
@@ -71,27 +71,27 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 ### 方法一：喺 DSH 介面安裝（macOS／Windows／Linux）
 
 1. 開 DSH，去 **插件** 頁面，㩒 **添加插件**。
-2. 喺「包名或地址」貼入 v1.3.1 tag archive：
-   `https://github.com/alvinlui-hk/dsh-3rdpartyprovider/archive/refs/tags/v1.3.1.tar.gz`
-3. 安裝並啟用 `@alvinlui-hk/dsh-starapi`。確認版本係 `1.3.1`，而且只有一個 `include:starapi` entry。
+2. 喺「包名或地址」貼入 v1.3.3 tag archive：
+   `https://github.com/alvinlui-hk/dsh-3rdpartyprovider/archive/refs/tags/v1.3.3.tar.gz`
+3. 安裝並啟用 `@alvinlui-hk/dsh-starapi`。確認版本係 `1.3.3`，而且只有一個 `include:starapi` entry。
 
 如果插件已裝舊版，請用 DSH 插件頁原地更新，唔好移除後另裝一份；package 名、插件 ID、供應商 ID 同已存 Key 都刻意保持不變。
 
-如果你已經用 `npm pack` 打包 v1.3.1，亦可以喺「包名或地址」貼入 `alvinlui-hk-dsh-starapi-1.3.1.tgz` 嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
+如果你已經用 `npm pack` 打包 v1.3.3，亦可以喺「包名或地址」貼入 `alvinlui-hk-dsh-starapi-1.3.3.tgz` 嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法二：用 DSH 入面嘅 Agent
 
-要求 Agent 將以上 GitHub tag archive URL 安裝到**目前 profile**並啟用。確認安裝結果係 1.3.1、`application: applied`（或者依介面提示正常重啟），唔好將 URL 貼去一般對話當成安裝完成。
+要求 Agent 將以上 GitHub tag archive URL 安裝到**目前 profile**並啟用。確認安裝結果係 1.3.3、`application: applied`（或者依介面提示正常重啟），唔好將 URL 貼去一般對話當成安裝完成。
 
 ### 方法三：由 npm 安裝（指定版本）
 
-[`@alvinlui-hk/dsh-starapi@1.3.1`](https://www.npmjs.com/package/@alvinlui-hk/dsh-starapi/v/1.3.1) 已公開發佈。喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入：
+[`@alvinlui-hk/dsh-starapi@1.3.3`](https://www.npmjs.com/package/@alvinlui-hk/dsh-starapi/v/1.3.3) 已公開發佈。喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入：
 
 ```text
-@alvinlui-hk/dsh-starapi@1.3.1
+@alvinlui-hk/dsh-starapi@1.3.3
 ```
 
-確認版本後安裝並啟用。要用 Agent，可以叫佢「將 `@alvinlui-hk/dsh-starapi@1.3.1` 由 npm 安裝到目前 DSH profile 並啟用」。如果已經由 GitHub 裝好 v1.3.1，唔使轉來源或再裝一次。
+確認版本後安裝並啟用。要用 Agent，可以叫佢「將 `@alvinlui-hk/dsh-starapi@1.3.3` 由 npm 安裝到目前 DSH profile 並啟用」。如果已經由 GitHub 裝好 v1.3.3，唔使轉來源或再裝一次。
 
 ## DSH Discover 市場索引
 
@@ -101,7 +101,7 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/index.json
 ```
 
-喺有啟用 DSH Plugin Market／Discover 嘅 profile，將呢個 URL 加入自訂 index，就可以由索引瀏覽並安裝固定版本。現時 DSH 官方 profile 預設未必有啟用自訂 market bundle 或設定任何 index；加咗呢個檔案唔會自動令插件出現喺所有用戶嘅 Discover。呢份係**社群索引，唔係 DSH 官方目錄收錄或背書**。索引版本以 Git commit 固定喺 v1.3.1 tag 對應嘅 commit，無需 npm package。
+喺有啟用 DSH Plugin Market／Discover 嘅 profile，將呢個 URL 加入自訂 index，就可以由索引瀏覽並安裝固定版本。現時 DSH 官方 profile 預設未必有啟用自訂 market bundle 或設定任何 index；加咗呢個檔案唔會自動令插件出現喺所有用戶嘅 Discover。呢份係**社群索引，唔係 DSH 官方目錄收錄或背書**。索引版本以 Git commit 固定喺 v1.3.3 tag 對應嘅 commit，無需 npm package。
 
 ## macOS 驗證紀錄
 
@@ -133,6 +133,8 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 - **「關思考」只喺真係關到嘅模型先有。** StarAPI Codex 同 RC Claude 會照收 `none` 但照樣思考，所以冇「關」；RC Codex 就逐個模型實測，只喺 `none` 真係停得到思考嘅模型提供。唔揀級別就係模型自己嘅預設（通常係 `medium`）。
 - **RC 嘅 `claude-fable-5-2`**：渠道更新後可能已經冇咗（404），插件會略過佢。如果你嘅 `agent-default-model` 預設係佢，要另外轉去一個用到嘅模型——插件唔會自動改你嘅預設模型設定。
 - **Key 要對應分組。** 用錯分組嘅 Key 會被拒絕，因為對方列表冇呢組嘅模型。
+- **上下文唔係中轉實測值。** Claude 用 pi-ai 1.3.0 目錄：4.5 代 200K，其餘 1M。Codex 用 272K；`gpt-6.2` 唔喺目錄入面，所以都係呢個 fallback。
+- **RC 工具 call ID 插件改唔到。** api.site 只接受 1–64 個 `[a-zA-Z0-9_.:-]` 嘅 `call_id`。DSH 0.2.2-rc.5 嘅 Responses compat 冇欄位可以改寫工具 ID。
 
 ## 私隱
 

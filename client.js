@@ -60,7 +60,19 @@ window.__ModuleLoader__.load({
       testTitle: '測試調用',
       testRun: '測試',
       testRunning: '測試緊…',
-      testDefault: '預設級別',
+      testDefault: '預設（high）',
+      effort_off: '關',
+      effort_minimal: '極低',
+      effort_low: '低',
+      effort_medium: '中',
+      effort_high: '高',
+      effort_xhigh: '極高',
+      effort_max: '最高',
+      errUnauthorized: '未登入或者頁面來源被拒絕（HTTP {detail}）。重新整理頁面；如果仍然失敗，請重開 DeepSeek Harness。',
+      errUnknownEffort: '呢個模型已經冇呢個思考級別，請再揀。',
+      errUnknownModel: '呢個模型已經唔喺呢組清單入面。',
+      errBadRequest: '請求格式唔啱：{detail}',
+      errLlm: 'DSH 模型服務未載入，請重開 DeepSeek Harness。',
       testPassed: '成功：{model}（{effort}）用咗 {seconds} 秒回覆「{text}」',
       testThought: '，有思考內容',
       testNoThought: '，今次冇輸出思考內容',
@@ -136,7 +148,19 @@ window.__ModuleLoader__.load({
       testTitle: 'Test call',
       testRun: 'Test',
       testRunning: 'Testing…',
-      testDefault: 'default level',
+      testDefault: 'default (high)',
+      effort_off: 'Off',
+      effort_minimal: 'Minimal',
+      effort_low: 'Low',
+      effort_medium: 'Medium',
+      effort_high: 'High',
+      effort_xhigh: 'Xhigh',
+      effort_max: 'Max',
+      errUnauthorized: 'Not signed in, or this page was rejected (HTTP {detail}). Reload the page; if it persists, restart DeepSeek Harness.',
+      errUnknownEffort: 'That thinking level is no longer offered for this model. Choose again.',
+      errUnknownModel: 'That model is no longer on this group.',
+      errBadRequest: 'The request was not accepted: {detail}',
+      errLlm: 'The DSH model service is not loaded. Restart DeepSeek Harness.',
       testPassed: 'Passed: {model} ({effort}) answered "{text}" in {seconds}s',
       testThought: ', with thinking',
       testNoThought: ', no thinking output this time',
@@ -147,7 +171,7 @@ window.__ModuleLoader__.load({
       errKeyInvalid: '{relay} refused this key. Check it was copied correctly, and that it is the key of this group.',
       errKeyMalformed: 'That does not look like a key.',
       errNoKey: 'No key yet. Paste one.',
-      errNoModels: "This key's account lists no usable chat model. It may be a key of the other group.",
+      errNoModels: "This key's account lists no usable chat model for this group.",
       errNoUsable: 'Your account cannot call any of the listed models.',
       errNetwork: '{relay} is unreachable: {detail}',
       errUpstream: '{relay} answered unexpectedly: {detail}',
@@ -160,7 +184,7 @@ window.__ModuleLoader__.load({
 
     const GROUPS = [
       // Each relay's two keys share one wallet: StarAPI's Claude + Codex, and RC's Claude + Codex.
-      { id: 'claude', title: 'titleClaude', intro: 'introClaude', showContext: false, icon: '★', relay: 'StarAPI' },
+      { id: 'claude', title: 'titleClaude', intro: 'introClaude', showContext: true, icon: '★', relay: 'StarAPI' },
       { id: 'codex', title: 'titleCodex', intro: 'introCodex', showContext: true, icon: '⌘', relay: 'StarAPI' },
       { id: 'rc-claude', title: 'titleRc', intro: 'introRc', showContext: true, icon: 'R', relay: 'RC' },
       { id: 'rc-codex', title: 'titleRcCodex', intro: 'introRcCodex', showContext: true, icon: 'R', relay: 'RC' },
@@ -189,6 +213,7 @@ window.__ModuleLoader__.load({
       } catch {
         body = undefined
       }
+      if (response.status === 401 || response.status === 403) throw Object.assign(new Error('UNAUTHORIZED'), { code: 'UNAUTHORIZED', detail: String(response.status) })
       if (body === undefined) throw Object.assign(new Error('HOST'), { code: 'HOST', detail: 'HTTP ' + response.status })
       if (!response.ok || body.ok === false) {
         throw Object.assign(new Error(body.error ?? 'FAILED'), { code: body.error ?? 'FAILED', detail: body.detail })
@@ -209,6 +234,11 @@ window.__ModuleLoader__.load({
         PI_AI_UNAVAILABLE: 'errPiAi',
         BUSY: 'errBusy',
         HOST: 'errHost',
+        UNAUTHORIZED: 'errUnauthorized',
+        UNKNOWN_EFFORT: 'errUnknownEffort',
+        UNKNOWN_MODEL: 'errUnknownModel',
+        BAD_REQUEST: 'errBadRequest',
+        LLM_UNAVAILABLE: 'errLlm',
       }
       return fill(t(map[code] ?? 'errOther'), { detail: detail ?? code ?? '', relay: relay ?? '' })
     }
@@ -216,6 +246,7 @@ window.__ModuleLoader__.load({
     const formatTokens = (value) => {
       const numeric = Number(value)
       if (!Number.isFinite(numeric) || numeric <= 0) return '—'
+      if (numeric >= 1_000_000 && numeric % 1_000_000 === 0) return String(numeric / 1_000_000) + 'M'
       return numeric >= 1000 ? Math.round(numeric / 1000) + 'K' : String(numeric)
     }
 
@@ -235,16 +266,20 @@ window.__ModuleLoader__.load({
       const [confirmRemove, setConfirmRemove] = React.useState(false)
       const [forgetKey, setForgetKey] = React.useState(false)
       const mounted = React.useRef(true)
+      const loadGen = React.useRef(0)
+      const connectLock = React.useRef(false)
+      const live = React.useRef({ configured: false, keySet: false, running: false })
 
       const load = React.useCallback(async () => {
+        const generation = ++loadGen.current
         try {
           const next = await api(group.id, 'state')
-          if (!mounted.current) return
+          if (!mounted.current || generation !== loadGen.current) return
           setState(next)
           // A read that works again withdraws an earlier "host unreachable"; other errors stay until the next action.
           setError((current) => (current?.code === 'HOST' ? null : current))
         } catch (failure) {
-          if (mounted.current) setError({ code: failure.code, detail: failure.detail })
+          if (mounted.current && generation === loadGen.current) setError({ code: failure.code, detail: failure.detail })
         }
       }, [group.id])
 
@@ -265,12 +300,16 @@ window.__ModuleLoader__.load({
 
       const configured = state?.configured === true
       const keySet = state?.keySet === true
+      live.current = { configured, keySet, running }
       React.useEffect(() => {
-        if (!configured || !keySet || running) return undefined
+        if (!configured || !keySet || running) {
+          setUsage(null)
+          return undefined
+        }
         let cancelled = false
         api(group.id, 'usage')
           .then((body) => {
-            if (!cancelled && mounted.current) setUsage(body.usage)
+            if (!cancelled && mounted.current && live.current.configured && live.current.keySet && !live.current.running) setUsage(body.usage)
           })
           .catch(() => {
             if (!cancelled && mounted.current) setUsage(null)
@@ -288,22 +327,25 @@ window.__ModuleLoader__.load({
       const selected = models.find((model) => model.id === testModelId)
       React.useEffect(() => {
         if (testEffort !== '' && !(selected?.efforts ?? []).includes(testEffort)) setTestEffort('')
-      }, [testModelId])
+      }, [testModelId, (selected?.efforts ?? []).join('|')])
 
       const connect = async (withKey) => {
-        if (busy || running) return
+        if (connectLock.current || busy || running) return
+        connectLock.current = true
         setBusy(true)
         setError(null)
         setTestResult(null)
         try {
           const next = await api(group.id, 'connect', { method: 'POST', body: withKey ? { key } : {} })
           if (!mounted.current) return
+          loadGen.current += 1
           setState(next)
           setKey('')
           setEditingKey(false)
         } catch (failure) {
           if (mounted.current) setError({ code: failure.code, detail: failure.detail })
         } finally {
+          connectLock.current = false
           if (mounted.current) setBusy(false)
         }
       }
@@ -352,7 +394,7 @@ window.__ModuleLoader__.load({
       const notLoaded = configured && !needsRepair && !running && state?.routeReady === false
       const badge =
         state === null
-          ? t('checking')
+          ? (error ? t('badgeIdle') : t('checking'))
           : running
             ? t('badgeWorking')
             : needsRepair
@@ -362,7 +404,7 @@ window.__ModuleLoader__.load({
                 : configured
                   ? t('badgeReady')
                   : t('badgeIdle')
-      const tone = running || needsRepair || notLoaded ? 'warn' : configured ? 'ok' : 'idle'
+      const tone = running || needsRepair || notLoaded || (state === null && error) ? 'warn' : configured ? 'ok' : 'idle'
       const phaseText = !running
         ? null
         : job.phase === 'key'
@@ -434,8 +476,8 @@ window.__ModuleLoader__.load({
                       model.id,
                       unverifiedIds.has(model.id) ? h('span', { className: 'sac_tag' }, t('unverified')) : null,
                     ),
-                    h('td', null, EFFORT_ORDER.filter((level) => model.efforts.includes(level)).join(' · ')),
-                    showContext ? h('td', null, formatTokens(model.contextWindow)) : null,
+                    h('td', null, EFFORT_ORDER.filter((level) => model.efforts.includes(level)).map((level) => t('effort_' + level)).join(' · ')),
+                    showContext ? h('td', null, formatTokens(model.contextWindow ?? (group.id === 'claude' ? 1_000_000 : null))) : null,
                     h('td', null, formatTokens(model.maxTokens)),
                   ),
                 ),
@@ -513,7 +555,7 @@ window.__ModuleLoader__.load({
                 { className: 'sac_select', value: testEffort, onChange: (event) => setTestEffort(event.target.value), 'aria-label': t('colEfforts') },
                 h('option', { value: '' }, t('testDefault')),
                 EFFORT_ORDER.filter((level) => (selected?.efforts ?? []).includes(level)).map((level) =>
-                  h('option', { key: level, value: level }, level),
+                  h('option', { key: level, value: level }, t('effort_' + level)),
                 ),
               ),
               h(

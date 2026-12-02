@@ -8,8 +8,8 @@ const manifest = JSON.parse(await load('../package.json'))
 const locales = await Promise.all(['en', 'zh'].map(async (language) => JSON.parse(await load(`../locale/${language}.json`))))
 const client = await load('../client.js')
 
-test('1.3.1 changes the display brand, not the installed package identity', () => {
-  assert.equal(manifest.version, '1.3.1')
+test('1.3.3 keeps the display brand and installed package identity', () => {
+  assert.equal(manifest.version, '1.3.3')
   assert.equal(manifest.name, '@alvinlui-hk/dsh-starapi')
   assert.match(manifest.description, /^3rdPartyProvider for DSH:/)
   for (const locale of locales) {

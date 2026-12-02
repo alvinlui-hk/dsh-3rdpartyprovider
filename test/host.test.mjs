@@ -138,11 +138,11 @@ test('redact removes key-shaped text', () => {
   assert.ok(!text.includes('abc.def'))
 })
 
-test('Claude availability reads the four measured answers; any 404 means absent', () => {
+test('Claude availability treats only model_not_found as absence', () => {
   assert.deepEqual(classifyClaudeAvailability({ status: 200, message: '' }), { state: 'ok', off: true })
   assert.deepEqual(classifyClaudeAvailability({ status: 400, message: 'claude-fable-5-2 requires adaptive thinking; omit thinking' }), { state: 'ok', off: false })
   assert.deepEqual(classifyClaudeAvailability({ status: 404, errorType: 'model_not_found', message: '' }), { state: 'missing' })
-  assert.deepEqual(classifyClaudeAvailability({ status: 404, message: 'Upstream request failed' }), { state: 'missing' })
+  assert.equal(classifyClaudeAvailability({ status: 404, message: 'Upstream request failed' }).state, 'unknown')
   assert.deepEqual(classifyClaudeAvailability({ status: 401, message: '' }), { state: 'auth' })
   assert.equal(classifyClaudeAvailability({ status: 503, errorType: 'gateway_failover_exhausted', message: '' }).state, 'unknown')
   // An unrelated 400 must not be read as "available, thinking cannot be disabled".
@@ -185,9 +185,11 @@ test('entry builders fall back to known values when a probe could not answer', (
     id: 'claude-sonnet-5-5',
     name: 'claude-sonnet-5-5',
     input: ['text', 'image'],
+    contextWindow: 1_000_000,
     maxTokens: 64_000,
     reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
   })
+  assert.equal(buildClaudeEntry({ id: 'claude-opus-4-5', state: 'unknown' }).contextWindow, 200_000)
   const unknownClaude = buildClaudeEntry({ id: 'claude-opus-9', state: 'unknown' })
   assert.equal(unknownClaude.maxTokens, 64_000)
   assert.ok(!Object.hasOwn(unknownClaude.reasoningEfforts, 'off'), 'an unprobed unknown Claude model must not offer off')
@@ -204,6 +206,8 @@ test('repair reasons name what is wrong with each hand-made profile', () => {
   assert.deepEqual(claudeRepairReasons({ api: 'openai-responses', compat: {} }), ['protocol'])
   assert.deepEqual(claudeRepairReasons({ api: 'anthropic-messages', compat: {} }), ['adaptive'])
   assert.deepEqual(claudeRepairReasons({ api: 'anthropic-messages', compat: { forceAdaptiveThinking: true } }), [])
+  assert.deepEqual(claudeRepairReasons({ api: 'anthropic-messages', compat: { forceAdaptiveThinking: true }, models: [{ id: 'claude-opus-4-5' }] }), ['context'])
+  assert.deepEqual(claudeRepairReasons({ api: 'anthropic-messages', compat: { forceAdaptiveThinking: true }, models: [{ id: 'claude-opus-4-8' }] }), [])
   const codexBroken = {
     api: 'anthropic-messages',
     models: [
@@ -466,6 +470,7 @@ test('buildRcEntry: context window by generation, never a fake off', () => {
   assert.equal(buildRcEntry({ id: 'claude-opus-4.5', state: 'unknown' }).contextWindow, 200_000)
   const unprobed = buildRcEntry({ id: 'claude-sonnet-5-5', state: 'unknown' })
   assert.ok(!('off' in unprobed.reasoningEfforts), 'off must never appear: api.site runs none as the default')
+  assert.deepEqual(Object.keys(unprobed.reasoningEfforts), ['low', 'medium', 'high'], 'an unconfirmed probe must not invent xhigh or max')
   assert.equal(unprobed.maxTokens, 128_000)
 })
 
