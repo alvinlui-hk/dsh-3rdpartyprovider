@@ -80,30 +80,30 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@2.0.0
+@alvinlui-hk/dsh-starapi@2.0.1
 ```
 
 或者用 CLI：
 
 ```bash
-dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.0.0
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.0.1
 ```
 
-安裝後確認版本係 `2.0.0`，而且只有一個 `starapi` entry。
+安裝後確認版本係 `2.0.1`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
 
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
 
 ```text
-https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.0.0/alvinlui-hk-dsh-starapi-2.0.0.tgz
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.0.1/alvinlui-hk-dsh-starapi-2.0.1.tgz
 ```
 
 如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法三：用 DSH 入面嘅 Agent
 
-要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.0.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.0.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.0.1` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.0.1、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
 
 ### 方法四：由本地源碼構建安裝
 

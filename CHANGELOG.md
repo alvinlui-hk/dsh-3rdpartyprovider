@@ -2,7 +2,7 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
-## 2.0.1 — unreleased
+## 2.0.1 — 2026-12-08
 
 Field testing of 2.0.0 on Windows (ROG), macOS (Apple Silicon) and the dev box showed that toggling a
 model in the **Models** tab saves `hiddenModels` at once and the debounced sync starts, but the
