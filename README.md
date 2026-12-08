@@ -132,7 +132,7 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 
 **v2.0.0（Windows，2026-12-08）**：DSH `0.2.2-rc.5`，profile 以 `link:` 指向本 repo。`npm run check`（Host + Client 雙 typecheck、build、vitest）44 個測試全部通過，`dist/client.js` 冇 `node:*` import。實機確認：四組連接／模型偵測完成；喺「模型」分頁隱藏 23 個模型、重啟 DSH 後，對話模型選單只剩低揀選咗嘅模型（四組分別 2／2／4／2 個），profile 由插件自動同步寫入。
 
-**v2.0.0 實機測試（Windows 同 Apple Silicon Mac，2026-12-08）**：兩部機下載到嘅套件 SHA-1 都同 npm 同 GitHub Release 一致。安裝、四組連接同模型偵測都正常，源碼 `npm run check` 喺 Node 22（arm64）同 Node 24 都通過。Windows 由 1.3.1 升級，設定同 Key 全部保留；macOS 路徑有空格亦冇問題，冇 Gatekeeper 或者權限彈窗。**已知問題**：喺「模型」分頁即時開關模型，`hiddenModels` 會即刻儲存，但 `llm-pi-ai` 嘅模型清單冇跟住更新，三部機都重現到。2.0.1 加咗每組同步狀態同即時同步 RPC，用嚟搵出原因，詳情見 [CHANGELOG](CHANGELOG.md)。
+**v2.0.0 實機測試（Windows 同 Apple Silicon Mac，2026-12-08）**：兩部機下載到嘅套件 SHA-1 都同 npm 同 GitHub Release 一致。安裝、四組連接同模型偵測都正常，源碼 `npm run check` 喺 Node 22（arm64）同 Node 24 都通過。Windows 由 1.3.1 升級，設定同 Key 全部保留；macOS 路徑有空格亦冇問題，冇 Gatekeeper 或者權限彈窗。**已知問題**：喺「模型」分頁即時開關模型，`hiddenModels` 會即刻儲存，但 `llm-pi-ai` 嘅模型清單冇跟住更新，三部機都重現到。2.0.1 改成儲存之後即刻經 RPC 同步，並加咗每組同步狀態。喺 Windows 開發機實測（2026-12-08），顯示同隱藏都喺大約 0.2 秒內寫入 `llm-pi-ai`。2.0.0 event 路點解寫唔入，原因仲未查到，詳情見 [CHANGELOG](CHANGELOG.md)。
 
 **v1.3.1（macOS，2026-11-25，歷史紀錄）**：喺一部 Apple Silicon Mac 完成驗證：DSH `0.2.2-rc.5`，由指定 GitHub tag 首次安裝，插件管理器回報 `application: applied`、`warnings: []`，安裝 package 同 tag 原始碼核對一致。用戶實際確認插件名稱、圖示及設定頁四張供應商卡正常；四組連接／模型偵測完成，預設模型及其他原有供應商設定保留。Node `v26.12.1` 執行指定自動測試，47 通過、0 失敗、0 跳過。限制：該次測試冇按四張卡嘅獨立「測試」掣，卡片最終冒煙調用未驗證；context window 等部分值係程式設定或 fallback，唔應視為長上下文實測。v2.0.0 嘅 macOS 結果見上。
 

@@ -327,8 +327,24 @@ export function ThirdPartySettingsCard({
       api.setPillConfig({ enabled: normalized.usagePillEnabled, pollMinutes: pollParsed })
       api.notifyStatesChanged({ invalidateGateway: 'all' })
       setStatus({ kind: 'ok', text: t('settings.saved') })
+      // v2.0.1: roots/baseURL drive the llm-pi-ai route baseURL. Sync now instead of relying only on
+      // `loader/volatile-update` (the same gap hiddenModels had in 2.0.0). Idempotent when nothing
+      // changed: the host just records `unchanged`.
+      let synced = false
+      try {
+        const res = await api.syncVisibility()
+        if (aliveRef.current) {
+          statesReqRef.current++
+          setGroups(res.groups)
+          setStatesError(null)
+          synced = true
+        }
+      } catch (err) {
+        if (aliveRef.current) setStatus({ kind: 'error', text: formatErrorText(t, err) })
+      }
+      if (!aliveRef.current) return
       await loadSettings()
-      await loadStates(false)
+      if (!synced) await loadStates(false)
     } catch (err) {
       if (aliveRef.current) {
         setStatus({ kind: 'error', text: err instanceof Error ? err.message : String(err) })

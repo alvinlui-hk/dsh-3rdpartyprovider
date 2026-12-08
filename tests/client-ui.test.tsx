@@ -453,4 +453,92 @@ describe('Web Client TSX components', () => {
       renderer.unmount()
     })
   })
+
+  it('v2.0.1: calls syncVisibility after saving changed relay roots in Connection & Advanced', async () => {
+    const claudeGroup: GroupStateView = {
+      ...makeEmptyGroup('claude'),
+      configured: true,
+      keySet: true,
+      routeReady: true,
+    }
+    const { api } = createFakeClientApi({ claude: claudeGroup })
+
+    let syncCalls = 0
+    api.syncVisibility = async () => {
+      syncCalls += 1
+      return api.getAllStates()
+    }
+
+    let revision = 1
+    const mutations: Array<Array<{ op: 'set'; path: string[]; value: unknown }>> = []
+    const remote = {
+      settings: {
+        describe: async () => ({
+          ok: true,
+          value: {
+            writable: true,
+            namespaces: [
+              {
+                ns: 'include:starapi',
+                revision,
+                value: { hiddenModels: [], usagePillEnabled: true, usagePollMinutes: 5 },
+              },
+            ],
+          },
+        }),
+        mutate: async (_ns: string, ops: Array<{ op: 'set'; path: string[]; value: unknown }>) => {
+          mutations.push(ops)
+          revision += 1
+          return { ok: true, value: {} }
+        },
+      },
+    }
+
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        })
+      }
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<ThirdPartySettingsCard remote={remote} api={api} />)
+    })
+    await settle()
+
+    const tabs = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
+    await act(async () => {
+      tabs[2]!.props.onClick()
+    })
+
+    const claudeRootInput = renderer.root.find((node) => node.type === 'input' && node.props.id === 'starapi-root-claude')
+    await act(async () => {
+      claudeRootInput.props.onChange({ target: { value: 'https://starapi-mirror.example' } })
+    })
+
+    const saveBtn = renderer.root.find(
+      (node) =>
+        node.type === 'button'
+        && node.children.some((c) => typeof c === 'string' && c.includes('儲存高級設定')),
+    )
+    await act(async () => {
+      saveBtn.props.onClick()
+    })
+    await settle()
+
+    expect(mutations.length).toBe(1)
+    expect(mutations[0]).toContainEqual({
+      op: 'set',
+      path: ['roots'],
+      value: { claude: 'https://starapi-mirror.example', codex: '', 'rc-claude': '', 'rc-codex': '' },
+    })
+    // The route baseURL in llm-pi-ai must follow the new root without relying on loader/volatile-update.
+    expect(syncCalls).toBe(1)
+
+    await act(async () => {
+      renderer.unmount()
+    })
+  })
 })
