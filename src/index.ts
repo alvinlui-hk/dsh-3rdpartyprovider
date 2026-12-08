@@ -55,6 +55,35 @@ export type {
   StoredModelLike,
   StoredProviderProfile,
 } from './core/families.js'
+export {
+  buildGrokModelEntry,
+  deleteGrokCredential,
+  fetchGrokCatalog,
+  fetchGrokSubscriptionUsage,
+  GROK_BILLING_URL,
+  GROK_CLIENT_ID,
+  GROK_CREDENTIAL_KEY,
+  GROK_MODELS_URL,
+  GROK_NON_CHAT_MODEL,
+  GROK_PROVIDER_ID,
+  GROK_SETTINGS_URL,
+  GROK_TOKEN_URL,
+  grokDisplayName,
+  grokReasoningEffortsFor,
+  isGrokSignedIn,
+  parseGrokBilling,
+  parseGrokModels,
+  parseGrokSettings,
+  resolveAuthorizationService,
+  resolveGrokAccessToken,
+} from './core/grok.js'
+export type {
+  AuthorizationNoticeLike,
+  AuthorizationServiceLike,
+  GrokDetailedModel,
+  GrokListedModel,
+  GrokOauthGrantPayload,
+} from './core/grok.js'
 export { PiAiProviderBackend } from './core/backend.js'
 export type { ProviderBackend } from './core/backend.js'
 export { CatalogStore } from './core/catalog-store.js'

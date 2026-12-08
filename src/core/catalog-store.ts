@@ -125,7 +125,15 @@ export class CatalogStore {
       const id = typeof m?.id === 'string' ? m.id : ''
       if (!id) continue
       seen.add(id)
-      merged.push(liveById.get(id) ?? m)
+      const live = liveById.get(id)
+      merged.push(
+        live
+          ? {
+              ...(m.pricing ? { pricing: m.pricing } : {}),
+              ...live,
+            }
+          : m,
+      )
     }
     let added = false
     for (const [id, m] of liveById) {

@@ -49,6 +49,7 @@ const efforts = { low: 'low', medium: 'medium', high: 'high' }
 function profiles(): Record<string, StoredProviderProfile> {
   const claudeModel = (id: string): StoredModelLike => ({ id, name: id, contextWindow: claudeContextWindow(id), maxTokens: 128_000, reasoningEfforts: efforts })
   const respModel = (id: string): StoredModelLike => ({ id, name: id, contextWindow: 272_000, maxTokens: 128_000, reasoningEfforts: efforts })
+  const grokModel = (id: string): StoredModelLike => ({ id, name: id, contextWindow: 500_000, input: ['text', 'image'], reasoningEfforts: efforts })
   return {
     'starapi-claude': {
       api: 'anthropic-messages',
@@ -59,6 +60,7 @@ function profiles(): Record<string, StoredProviderProfile> {
     'starapi-codex': { api: 'openai-responses', baseURL: 'https://www.starapi.io/v1', models: [respModel('gpt-6.2-sol'), respModel('gpt-6.2-astra')] },
     'rc-claude': { api: 'openai-responses', baseURL: 'https://api.site/v1', models: [respModel('claude-opus-5-5'), respModel('claude-sonnet-5-5')] },
     'rc-codex': { api: 'openai-responses', baseURL: 'https://api.site/v1', models: [respModel('gpt-6.2-sol'), respModel('gpt-6.2-astra')] },
+    xai: { displayName: 'xAI (Grok)', models: [grokModel('grok-4.7'), grokModel('grok-4.6')] },
   }
 }
 
@@ -168,13 +170,19 @@ describe('hiddenModels volatile sync', () => {
       'rc-codex:gpt-6.2-sol',
       'starapi-claude:claude-opus-5-5',
       'starapi-codex:gpt-6.2-sol',
+      'xai:grok-4.7',
     ])
   })
 
   it('keeps syncing the other groups when one route write fails', async () => {
     const h = controllerHarness('starapi-claude')
     await h.controller.syncVolatileConfig()
-    expect(h.writes.sort()).toEqual(['rc-claude:claude-opus-5-5', 'rc-codex:gpt-6.2-sol', 'starapi-codex:gpt-6.2-sol'])
+    expect(h.writes.sort()).toEqual([
+      'rc-claude:claude-opus-5-5',
+      'rc-codex:gpt-6.2-sol',
+      'starapi-codex:gpt-6.2-sol',
+      'xai:grok-4.7',
+    ])
     expect(h.logs.some((line) => /claude hiddenModels sync failed/.test(line))).toBe(true)
   })
 })

@@ -46,6 +46,12 @@ export interface LlmServiceLike {
   }>
 }
 
+export interface HostCredentialGrantRecord {
+  kind?: string
+  configured?: boolean
+  payload?: unknown
+}
+
 export interface HostContextLike {
   get?(name: string): unknown
   logger?: {
@@ -57,6 +63,14 @@ export interface HostContextLike {
     resolve(ref: string): Promise<{ value?: string } | undefined>
     set(ref: string, value: string): Promise<void>
     unset(ref: string): Promise<void>
+    /** DSH grant-record credential APIs used for OAuth providers (`llm-pi-ai/xai`). */
+    describeRecord?(key: string): Promise<HostCredentialGrantRecord | undefined>
+    readRecord?(key: string): Promise<HostCredentialGrantRecord | undefined>
+    modifyRecord?(
+      key: string,
+      updater: (current: HostCredentialGrantRecord | undefined) => Promise<HostCredentialGrantRecord | undefined> | HostCredentialGrantRecord | undefined,
+    ): Promise<HostCredentialGrantRecord | undefined>
+    deleteRecord?(key: string): Promise<void>
   }
 }
 

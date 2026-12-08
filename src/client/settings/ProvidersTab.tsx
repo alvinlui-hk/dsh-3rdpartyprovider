@@ -1,27 +1,31 @@
 /**
- * "Providers & Keys" tab: 4 relay group cards built on `dsh-provider-ui`.
+ * "Providers & Keys" tab: 4 relay group cards + Grok (xAI subscription) OAuth card built on `dsh-provider-ui`.
  */
 import React from 'react'
 import {
   Button,
   Card,
+  CodeBlock,
   ConfirmButton,
   Field,
   Notice,
+  QuotaProgressBar,
+  resolveQuotaTone,
   Row,
   SecretInput,
   StatusDot,
   Tag,
 } from 'dsh-provider-ui'
 import type { Tone } from 'dsh-provider-ui'
-import { GROUP_IDS, GROUP_META } from '../../shared/rpc-contract.js'
+import { GROUP_META, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
 import type {
   GatewayId,
   GroupId,
   GroupStateView,
+  RelayGroupId,
   UsageSnapshot,
 } from '../../shared/rpc-contract.js'
-import { createStaticTranslator, formatBalance, formatErrorText } from '../i18n.js'
+import { createStaticTranslator, formatBalance, formatErrorText, formatShortTime } from '../i18n.js'
 import type { TranslateFn } from '../i18n.js'
 import type { StarapiClientApi } from '../remote.js'
 
@@ -125,7 +129,7 @@ function GroupProviderCard({
   onStateUpdated,
   t,
 }: {
-  groupId: GroupId
+  groupId: RelayGroupId
   state: GroupStateView | undefined
   api: StarapiClientApi
   active: boolean
@@ -412,6 +416,386 @@ function GroupProviderCard({
   )
 }
 
+function GrokSubscriptionBar({
+  api,
+  enabled,
+  active,
+  t,
+}: {
+  api: StarapiClientApi
+  enabled: boolean
+  active: boolean
+  t: TranslateFn
+}) {
+  const [snap, setSnap] = React.useState<UsageSnapshot | null>(() => api.getCachedGatewayUsage('xai'))
+  const [refreshing, setRefreshing] = React.useState(false)
+  const aliveRef = React.useRef(true)
+
+  React.useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
+  const load = React.useCallback(
+    async (force: boolean) => {
+      if (force) setRefreshing(true)
+      try {
+        const next = await api.readGatewayUsage('xai', { group: 'grok-xai', force })
+        if (aliveRef.current) setSnap(next)
+      } catch {
+        /* ignore background usage blip */
+      } finally {
+        if (aliveRef.current && force) setRefreshing(false)
+      }
+    },
+    [api],
+  )
+
+  React.useEffect(() => {
+    const cached = api.getCachedGatewayUsage('xai')
+    setSnap(cached)
+    const unsub = api.subscribeGatewayUsage('xai', (next) => {
+      if (aliveRef.current) setSnap(next)
+    })
+    if (enabled && active && !cached) {
+      void load(false)
+    }
+    return unsub
+  }, [api, enabled, active, load])
+
+  if (!enabled) return null
+
+  const sub = snap?.subscription ?? null
+  const periodLabel =
+    sub?.period === 'weekly'
+      ? t('grok.usage.weekly')
+      : sub?.period === 'monthly'
+        ? t('grok.usage.monthly')
+        : t('grok.usage.quota')
+  const tone = sub ? resolveQuotaTone(sub.percent) : 'idle'
+
+  const metaItems: string[] = []
+  if (sub?.resetAt) metaItems.push(t('grok.usage.resetInline', { time: formatShortTime(sub.resetAt) }))
+  if (sub?.products && sub.products.length > 0) {
+    metaItems.push(sub.products.map((p) => `${p.product} ${p.percent}%`).join(' · '))
+  }
+  if (sub?.prepaidBalance !== undefined) {
+    metaItems.push(t('grok.usage.prepaidInline', { balance: formatBalance(sub.prepaidBalance, 'USD') }))
+  }
+
+  return (
+    <div
+      data-testid="grok-subscription-bar"
+      style={{
+        display: 'grid',
+        gap: '6px',
+        paddingTop: '8px',
+        borderTop: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.16))',
+      }}
+    >
+      <Row between>
+        <Row>
+          {sub?.plan ? <Tag tone="brand">{sub.plan}</Tag> : null}
+          <span className="dpui-muted">
+            {sub
+              ? `${periodLabel} · ${sub.percent}%`
+              : snap?.status === 'error'
+                ? snap.error
+                  ? formatErrorText(t, { code: snap.error.code, detail: snap.error.detail }, 'xAI')
+                  : `xAI: ${t('usage.failed')}`
+                : t('usage.loading')}
+          </span>
+        </Row>
+        <Button size="sm" disabled={refreshing} onClick={() => { void load(true) }}>
+          {refreshing ? t('usage.refreshing') : t('usage.refresh')}
+        </Button>
+      </Row>
+
+      {sub ? (
+        <>
+          <QuotaProgressBar pct={sub.percent} tone={tone} label={`${periodLabel} ${sub.percent}%`} />
+          {metaItems.length > 0 ? (
+            <span className="dpui-muted" style={{ fontSize: '11px' }}>
+              {metaItems.join(' · ')}
+            </span>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+function GrokProviderCard({
+  state,
+  api,
+  active,
+  onStateUpdated,
+  t,
+}: {
+  state: GroupStateView | undefined
+  api: StarapiClientApi
+  active: boolean
+  onStateUpdated: (next: GroupStateView) => void
+  t: TranslateFn
+}) {
+  const meta = GROUP_META['grok-xai']
+  const [forgetOauth, setForgetOauth] = React.useState(false)
+  const [busy, setBusy] = React.useState(false)
+  const [localError, setLocalError] = React.useState<string | null>(null)
+  const aliveRef = React.useRef(true)
+
+  React.useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
+  const oauth = state?.oauth ?? null
+  const pendingSignIn = oauth?.inFlight === true || oauth?.status === 'pending'
+  const running = state?.job.running === true
+  const signedIn = state?.keySet === true
+  const configured = state?.configured === true
+  const needsRepair = configured && state?.needsRepair === true
+  const allHidden = configured && state?.allHidden === true
+  const notLoaded = configured && !needsRepair && !allHidden && state?.routeReady === false
+  const authAvailable = oauth ? oauth.authAvailable : true
+
+  const totalModels = state?.models.length ?? 0
+  const visibleModels = state?.models.filter((m) => !m.hidden).length ?? 0
+
+  let badgeLabel = t('badge.checking')
+  let badgeTone: Tone = 'idle'
+  if (state) {
+    if (pendingSignIn) {
+      badgeLabel = t('grok.badge.pending')
+      badgeTone = 'warn'
+    } else if (running) {
+      badgeLabel = t('badge.working')
+      badgeTone = 'warn'
+    } else if (oauth?.status === 'failed' && !signedIn) {
+      badgeLabel = t('grok.badge.failed')
+      badgeTone = 'error'
+    } else if (needsRepair) {
+      badgeLabel = t('badge.repair')
+      badgeTone = 'warn'
+    } else if (allHidden) {
+      badgeLabel = t('badge.allHidden')
+      badgeTone = 'warn'
+    } else if (notLoaded) {
+      badgeLabel = t('badge.notLoaded')
+      badgeTone = 'warn'
+    } else if (configured && signedIn) {
+      badgeLabel = t('badge.ready')
+      badgeTone = 'ok'
+    } else if (signedIn) {
+      badgeLabel = t('grok.badge.signedIn')
+      badgeTone = 'ok'
+    } else {
+      badgeLabel = t('grok.badge.notSignedIn')
+      badgeTone = 'idle'
+    }
+  }
+
+  const runAction = async (fn: () => Promise<GroupStateView>) => {
+    if (busy) return
+    setBusy(true)
+    setLocalError(null)
+    try {
+      const next = await fn()
+      if (aliveRef.current) onStateUpdated(next)
+    } catch (err) {
+      if (aliveRef.current) setLocalError(formatErrorText(t, err, meta.relayLabel))
+    } finally {
+      if (aliveRef.current) setBusy(false)
+    }
+  }
+
+  const notices = oauth?.notices ?? []
+  const codeNotice = [...notices].reverse().find((n) => typeof n.code === 'string' && n.code.length > 0)
+  const urlNotice = [...notices].reverse().find((n) => typeof n.url === 'string' && n.url.length > 0)
+  const latestNotice = notices.length > 0 ? notices[notices.length - 1] : null
+
+  const jobFailedMessage =
+    !running && state?.job.phase === 'failed' && state.job.error
+      ? formatErrorText(t, { code: state.job.error, detail: state.job.detail ?? '' }, meta.relayLabel)
+      : null
+  const oauthFailedMessage =
+    !pendingSignIn && oauth?.status === 'failed' && oauth.error
+      ? formatErrorText(t, oauth.error, meta.relayLabel)
+      : null
+  const activeError = localError ?? oauthFailedMessage ?? jobFailedMessage
+
+  const phaseText = running
+    ? state?.job.phase === 'models' && (state.job.total ?? 0) > 0
+      ? t('grok.phase.models', { done: state.job.done, total: state.job.total })
+      : state?.job.phase === 'saving'
+        ? t('phase.saving')
+        : t('phase.starting')
+    : null
+
+  return (
+    <Card as="article" active={configured && signedIn && !needsRepair} data-testid="grok-provider-card">
+      <div style={{ display: 'grid', gap: '10px' }}>
+        <Row between>
+          <Row>
+            <StatusDot tone={badgeTone} />
+            <strong>{t('group.title.grok-xai')}</strong>
+            <Tag tone="brand">{meta.relayLabel}</Tag>
+            <Tag tone={badgeTone}>{badgeLabel}</Tag>
+            {signedIn && configured ? <Tag tone="ok">{t('grok.badge.signedIn')}</Tag> : null}
+            {configured && totalModels > 0 ? (
+              <Tag>{t('badge.modelsCount', { visible: visibleModels, total: totalModels })}</Tag>
+            ) : null}
+          </Row>
+          <span className="dpui-muted" style={{ fontSize: '11px' }}>
+            {meta.defaultRoot}
+          </span>
+        </Row>
+
+        <p className="dpui-muted" style={{ margin: 0 }}>
+          {t('group.intro.grok-xai')}
+        </p>
+
+        {!authAvailable && !signedIn ? (
+          <Notice kind="warn">{t('grok.authUnavailable')}</Notice>
+        ) : null}
+
+        {pendingSignIn ? (
+          <div style={{ display: 'grid', gap: '8px' }}>
+            <Notice kind="busy">
+              {codeNotice ? t('grok.deviceHint') : latestNotice?.message || t('grok.starting')}
+            </Notice>
+            {codeNotice?.code ? (
+              <CodeBlock
+                copyable
+                copyText={codeNotice.code}
+                copyLabel={t('grok.action.copyCode')}
+                copiedLabel={t('grok.action.copied')}
+              >
+                {codeNotice.code}
+              </CodeBlock>
+            ) : null}
+            <Row>
+              {urlNotice?.url ? (
+                <a
+                  href={urlNotice.url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  style={{ fontSize: '12px', fontWeight: 500 }}
+                >
+                  {t('grok.action.openPage')} ↗
+                </a>
+              ) : null}
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  void runAction(() => api.cancelGrokSignIn())
+                }}
+              >
+                {t('grok.action.cancelSignIn')}
+              </Button>
+            </Row>
+          </div>
+        ) : null}
+
+        {phaseText ? <Notice kind="busy">{phaseText}</Notice> : null}
+        {signedIn && !configured && !running && !pendingSignIn ? (
+          <Notice kind="info">{t('grok.signedInNotSynced')}</Notice>
+        ) : null}
+        {allHidden ? <Notice kind="info">{t('group.allHiddenHint')}</Notice> : null}
+        {notLoaded ? <Notice kind="warn">{t('group.notLoadedHint')}</Notice> : null}
+        {activeError ? <Notice kind="error">{activeError}</Notice> : null}
+
+        {!running && !pendingSignIn ? (
+          <Row between>
+            <Row>
+              {!signedIn ? (
+                <Button
+                  variant="primary"
+                  disabled={busy || !authAvailable}
+                  onClick={() => {
+                    void runAction(() => api.startGrokSignIn())
+                  }}
+                >
+                  {t('grok.action.signIn')}
+                </Button>
+              ) : !configured ? (
+                <Button
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() => {
+                    void runAction(() => api.startConnect('grok-xai'))
+                  }}
+                >
+                  {t('grok.action.syncModels')}
+                </Button>
+              ) : (
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    void runAction(() => api.startConnect('grok-xai'))
+                  }}
+                >
+                  {t('grok.action.resyncModels')}
+                </Button>
+              )}
+            </Row>
+
+            {configured ? (
+              <Row>
+                {signedIn ? (
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={forgetOauth}
+                      disabled={busy}
+                      onChange={(e) => setForgetOauth(e.target.checked)}
+                    />
+                    <span>{t('grok.action.forgetOauth')}</span>
+                  </label>
+                ) : null}
+                <ConfirmButton
+                  label={t('action.remove')}
+                  confirmLabel={t('action.removeConfirm')}
+                  disabled={busy}
+                  onConfirm={() => {
+                    void runAction(async () => {
+                      const next = await api.removeGroup('grok-xai', forgetOauth)
+                      setForgetOauth(false)
+                      return next
+                    })
+                  }}
+                />
+              </Row>
+            ) : signedIn ? (
+              <Row>
+                <ConfirmButton
+                  label={t('grok.action.signOut')}
+                  confirmLabel={t('grok.action.signOutConfirm')}
+                  disabled={busy}
+                  onConfirm={() => {
+                    void runAction(() => api.removeGroup('grok-xai', true))
+                  }}
+                />
+              </Row>
+            ) : null}
+          </Row>
+        ) : null}
+
+        <GrokSubscriptionBar
+          api={api}
+          enabled={signedIn && !running && !pendingSignIn}
+          active={active}
+          t={t}
+        />
+      </div>
+    </Card>
+  )
+}
+
 export function ProvidersTab({
   groups,
   api,
@@ -427,7 +811,7 @@ export function ProvidersTab({
 }) {
   return (
     <div style={{ display: 'grid', gap: '12px' }}>
-      {GROUP_IDS.map((id) => (
+      {RELAY_GROUP_IDS.map((id) => (
         <GroupProviderCard
           key={id}
           groupId={id}
@@ -438,6 +822,13 @@ export function ProvidersTab({
           t={t}
         />
       ))}
+      <GrokProviderCard
+        state={groups['grok-xai']}
+        api={api}
+        active={active}
+        onStateUpdated={onGroupUpdated}
+        t={t}
+      />
     </div>
   )
 }

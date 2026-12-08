@@ -8,13 +8,16 @@ export const PACKAGE_NAME = '@alvinlui-hk/dsh-starapi'
 export const REMOTE_SERVICE_NAME = 'starapi'
 export const SETTINGS_ENTRY_ID = 'starapi'
 
-export const GROUP_IDS = ['claude', 'codex', 'rc-claude', 'rc-codex'] as const
+export const RELAY_GROUP_IDS = ['claude', 'codex', 'rc-claude', 'rc-codex'] as const
+export type RelayGroupId = (typeof RELAY_GROUP_IDS)[number]
+
+export const GROUP_IDS = ['claude', 'codex', 'rc-claude', 'rc-codex', 'grok-xai'] as const
 export type GroupId = (typeof GROUP_IDS)[number]
 
-export const PROVIDER_IDS = ['starapi-claude', 'starapi-codex', 'rc-claude', 'rc-codex'] as const
+export const PROVIDER_IDS = ['starapi-claude', 'starapi-codex', 'rc-claude', 'rc-codex', 'xai'] as const
 export type ProviderId = (typeof PROVIDER_IDS)[number]
 
-export const GATEWAY_IDS = ['starapi', 'rc'] as const
+export const GATEWAY_IDS = ['starapi', 'rc', 'xai'] as const
 export type GatewayId = (typeof GATEWAY_IDS)[number]
 
 export const EFFORT_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -24,9 +27,10 @@ export interface GroupStaticMeta {
   readonly id: GroupId
   readonly providerId: ProviderId
   readonly gateway: GatewayId
-  readonly relayLabel: 'StarAPI' | 'RC'
+  readonly relayLabel: 'StarAPI' | 'RC' | 'xAI'
   readonly displayName: string
   readonly defaultRoot: string
+  readonly authKind: 'api-key' | 'oauth'
 }
 
 export const GROUP_META: Readonly<Record<GroupId, GroupStaticMeta>> = {
@@ -37,6 +41,7 @@ export const GROUP_META: Readonly<Record<GroupId, GroupStaticMeta>> = {
     relayLabel: 'StarAPI',
     displayName: 'StarAPI Claude',
     defaultRoot: 'https://www.starapi.io',
+    authKind: 'api-key',
   },
   codex: {
     id: 'codex',
@@ -45,6 +50,7 @@ export const GROUP_META: Readonly<Record<GroupId, GroupStaticMeta>> = {
     relayLabel: 'StarAPI',
     displayName: 'StarAPI Codex',
     defaultRoot: 'https://www.starapi.io',
+    authKind: 'api-key',
   },
   'rc-claude': {
     id: 'rc-claude',
@@ -53,6 +59,7 @@ export const GROUP_META: Readonly<Record<GroupId, GroupStaticMeta>> = {
     relayLabel: 'RC',
     displayName: 'RC Claude',
     defaultRoot: 'https://api.site',
+    authKind: 'api-key',
   },
   'rc-codex': {
     id: 'rc-codex',
@@ -61,7 +68,21 @@ export const GROUP_META: Readonly<Record<GroupId, GroupStaticMeta>> = {
     relayLabel: 'RC',
     displayName: 'RC Codex',
     defaultRoot: 'https://api.site',
+    authKind: 'api-key',
   },
+  'grok-xai': {
+    id: 'grok-xai',
+    providerId: 'xai',
+    gateway: 'xai',
+    relayLabel: 'xAI',
+    displayName: 'xAI (Grok)',
+    defaultRoot: 'https://api.x.ai',
+    authKind: 'oauth',
+  },
+}
+
+export function isRelayGroupId(value: unknown): value is RelayGroupId {
+  return typeof value === 'string' && (RELAY_GROUP_IDS as readonly string[]).includes(value)
 }
 
 export function isGroupId(value: unknown): value is GroupId {
@@ -178,14 +199,63 @@ export interface ConnectReportView {
   upstreamDown: boolean
 }
 
+export interface ModelPricingView {
+  input?: number
+  output?: number
+  cachedInput?: number
+  longContextInput?: number
+  longContextOutput?: number
+  longContextThreshold?: number
+}
+
+export interface GrokOauthNoticeView {
+  message: string
+  url?: string
+  code?: string
+}
+
+export type GrokOauthStatus = 'idle' | 'pending' | 'authorized' | 'cancelled' | 'failed'
+
+export interface GrokOauthStateView {
+  authAvailable: boolean
+  methodLabel: string | null
+  status: GrokOauthStatus
+  inFlight: boolean
+  notices: GrokOauthNoticeView[]
+  error: string | null
+}
+
+export interface GrokProductUsageView {
+  product: string
+  percent: number
+}
+
+export interface GrokSubscriptionUsageView {
+  plan: string
+  percent: number
+  period: 'weekly' | 'monthly' | 'unknown'
+  resetAt?: string
+  products: GrokProductUsageView[]
+  prepaidBalance?: number
+  defaultModel?: string
+}
+
 export interface GroupModelView {
   id: string
+  /** Optional formatted display name (e.g. `Grok 4.7`). */
+  name?: string
   hideKey: string
   providerId: ProviderId
   group: GroupId
   efforts: string[]
+  /** Explicit `reasoningEfforts === false` (non-reasoning or fixed reasoning without effort knob). */
+  effortsDisabled?: boolean
   maxTokens: number | null
   contextWindow: number | null
+  /** Supported input modalities (`['text', 'image']` or `['text']`). */
+  input?: string[]
+  /** Per-1M-token USD pricing when provided by upstream (`/v1/models` on xAI). */
+  pricing?: ModelPricingView
   hidden: boolean
   verified?: boolean
   reason?: string
@@ -234,6 +304,8 @@ export interface GroupStateView {
   report: ConnectReportView | null
   /** Latest live-sync outcome; null until the first sync, absent from pre-2.0.1 hosts. */
   lastSync?: GroupSyncRecord | null
+  /** Present for OAuth-backed groups (`group === 'grok-xai'`). */
+  oauth?: GrokOauthStateView | null
 }
 
 export interface AllStatesResult {
@@ -252,6 +324,8 @@ export interface UsageSnapshot {
   unit: string | null
   todayRequests: number | null
   todayTokens: number | null
+  /** Present for subscription-quota gateways (`gateway === 'xai'`). */
+  subscription?: GrokSubscriptionUsageView | null
   error?: { code: string; detail: string }
 }
 
@@ -397,6 +471,8 @@ export function parseGroupStateView(value: unknown): GroupStateView {
 export function parseAllStatesResult(value: unknown): AllStatesResult {
   if (!isRecord(value) || !isRecord(value.groups)) throw new TypeError('Invalid AllStatesResult')
   for (const id of GROUP_IDS) {
+    // Graceful compatibility if a v2.1+ client talks to an un-restarted pre-2.1 host.
+    if (id === 'grok-xai' && value.groups[id] === undefined) continue
     parseGroupStateView(value.groups[id])
   }
   if (!Array.isArray(value.hiddenModels)) throw new TypeError('Invalid AllStatesResult.hiddenModels')
@@ -478,4 +554,6 @@ export const STARAPI_REMOTE_INVOCATIONS: readonly InvocationDescriptor[] = [
     strictCodec(`${PACKAGE_NAME}#TestModelRequest`, parseTestModelRequest),
     strictCodec(`${PACKAGE_NAME}#TestModelResult`, parseTestModelResult),
   ),
+  directMethod('startGrokSignIn', undefined, groupStateCodec),
+  directMethod('cancelGrokSignIn', undefined, groupStateCodec),
 ]

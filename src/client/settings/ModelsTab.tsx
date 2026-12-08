@@ -24,7 +24,7 @@ import type {
   GroupStateView,
   TestModelResult,
 } from '../../shared/rpc-contract.js'
-import { createStaticTranslator, formatErrorText, formatTokens } from '../i18n.js'
+import { createStaticTranslator, formatErrorText, formatTokens, formatUsdPerMillion } from '../i18n.js'
 import type { TranslateFn } from '../i18n.js'
 import type { StarapiClientApi } from '../remote.js'
 
@@ -186,7 +186,9 @@ function QuickTestCard({
               value={selectedEffort}
               onChange={(e) => setSelectedEffort(e.target.value)}
             >
-              <option value="">{t('test.defaultEffort')}</option>
+              <option value="">
+                {GROUP_META[selectedGroup].authKind === 'oauth' ? t('test.modelDefaultEffort') : t('test.defaultEffort')}
+              </option>
               {availableEfforts.map((lvl) => (
                 <option key={lvl} value={lvl}>
                   {t(`effort.${lvl}`)}
@@ -298,20 +300,51 @@ export function ModelsTab({
       const ctxTokens = formatTokens(effectiveContextTokens(model))
       const maxOutTokens = formatTokens(model.maxTokens)
 
-      const metaParts: string[] = [
-        t('models.contextMeta', { value: ctxTokens }),
-        t('models.maxOutMeta', { value: maxOutTokens }),
-      ]
+      const metaParts: string[] = [t('models.contextMeta', { value: ctxTokens })]
+      if (model.maxTokens !== null) {
+        metaParts.push(t('models.maxOutMeta', { value: maxOutTokens }))
+      } else if (model.pricing && (model.pricing.input !== undefined || model.pricing.output !== undefined)) {
+        metaParts.push(
+          t('models.priceMeta', {
+            input: formatUsdPerMillion(model.pricing.input),
+            output: formatUsdPerMillion(model.pricing.output),
+          }),
+        )
+      }
       if (effortsText) {
         metaParts.push(t('models.effortsMeta', { value: effortsText }))
+      } else if (model.effortsDisabled) {
+        const fixedText = model.id.includes('non-reasoning')
+          ? t('models.reasoningNone')
+          : t('models.reasoningFixed')
+        metaParts.push(t('models.effortsMeta', { value: fixedText }))
+      }
+
+      const titleLines: string[] = [`${groupTitle} · ${model.name ? `${model.name} (${model.id})` : model.id}`]
+      if (model.pricing) {
+        if (model.pricing.cachedInput !== undefined) {
+          titleLines.push(t('models.cachedPriceTitle', { price: formatUsdPerMillion(model.pricing.cachedInput) }))
+        }
+        if (
+          model.pricing.longContextThreshold !== undefined
+          && (model.pricing.longContextInput !== undefined || model.pricing.longContextOutput !== undefined)
+        ) {
+          titleLines.push(
+            t('models.longCtxPriceTitle', {
+              threshold: formatTokens(model.pricing.longContextThreshold),
+              input: formatUsdPerMillion(model.pricing.longContextInput),
+              output: formatUsdPerMillion(model.pricing.longContextOutput),
+            }),
+          )
+        }
       }
 
       items.push({
         id: model.hideKey,
-        name: model.id,
+        name: model.name ? `${model.name} (${model.id})` : model.id,
         group: groupTitle,
         enabled: !hiddenSet.has(model.hideKey),
-        title: `${groupTitle} · ${model.id}`,
+        title: titleLines.join('\n'),
         ...(model.verified === false
           ? {
               badges: [

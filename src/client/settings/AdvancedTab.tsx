@@ -4,12 +4,12 @@
  */
 import React from 'react'
 import { Card, Field, Section, SwitchRow, TextInput } from 'dsh-provider-ui'
-import { GROUP_IDS, GROUP_META } from '../../shared/rpc-contract.js'
-import type { GroupId } from '../../shared/rpc-contract.js'
+import { GROUP_META, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
+import type { RelayGroupId } from '../../shared/rpc-contract.js'
 import type { TranslateFn } from '../i18n.js'
 
 export interface AdvancedSettingsDraft {
-  roots: Record<GroupId, string>
+  roots: Record<RelayGroupId, string>
   usagePillEnabled: boolean
   usagePollMinutes: string
   probeTimeoutMs: string
@@ -51,7 +51,7 @@ export function extractAdvancedSettings(value: Record<string, unknown> | undefin
 }
 
 export function sameAdvancedSettings(a: AdvancedSettingsDraft, b: AdvancedSettingsDraft): boolean {
-  for (const id of GROUP_IDS) {
+  for (const id of RELAY_GROUP_IDS) {
     if (a.roots[id].trim() !== b.roots[id].trim()) return false
   }
   return (
@@ -82,7 +82,7 @@ export function isValidOptionalHttpUrl(raw: string): boolean {
 }
 
 export function validateAdvancedDraft(draft: AdvancedSettingsDraft): boolean {
-  for (const id of GROUP_IDS) {
+  for (const id of RELAY_GROUP_IDS) {
     if (!isValidOptionalHttpUrl(draft.roots[id])) return false
   }
   if (parseBoundedInt(draft.usagePollMinutes, 0, 60) === undefined) return false
@@ -119,7 +119,7 @@ export function AdvancedTab({
               gap: '10px',
             }}
           >
-            {GROUP_IDS.map((id) => {
+            {RELAY_GROUP_IDS.map((id) => {
               const urlValid = isValidOptionalHttpUrl(draft.roots[id])
               return (
                 <Field

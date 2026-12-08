@@ -2,6 +2,36 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.1.0 — unreleased
+
+Integrates **Grok (xAI SuperGrok / X Premium subscription)** into **3rdPartyProvider** (adapted from
+`TuDouPn/dsh-grok-xai`, MIT License), adding live `hiddenModels` visibility toggles, QuickTest support,
+and a live subscription quota pill beside the DSH conversation composer.
+
+### Added
+
+- **Grok (xAI Subscription) OAuth provider card (`grok-xai` / `xai`).** Device-code OAuth sign-in for
+  SuperGrok and X Premium subscriptions (`llm-pi-ai/xai` grant record; no API key required), with
+  copyable verification code, verification link, cancel button, and atomic near-expiry token refresh
+  inside `credentials.modifyRecord`. Existing `dsh-grok-xai` sign-ins and `providers.xai` profiles
+  are inherited seamlessly without signing in again (disable or remove the standalone `dsh-grok-xai`
+  bundle to avoid duplicate writers).
+- **Live Grok model, capability & pricing discovery.** Reads `api.x.ai/v1/models` and per-model
+  `/v1/models/{id}` `capabilities.reasoning_effort` (no chat tokens spent), preserving per-1M USD
+  input/output/cached/long-context pricing in `CatalogStore` while writing clean `llm-pi-ai` model
+  entries (`pricing` stripped, `api`/`apiKeyEnv`/`baseURL` omitted so `dsh-llm-pi-ai` injects OAuth
+  natively).
+- **Grok `hiddenModels` switches & QuickTest.** Hide or re-show individual Grok models (or 100% of
+  them) in the **Models** tab with instant `starapi/syncVisibility` updates, per-model pricing display,
+  fixed/non-reasoning indicators, and live `pong` QuickTest support.
+- **Grok subscription quota bar & composer pill.** Shows subscription tier (`SuperGrok` /
+  `SuperGrok Plus`), weekly/monthly quota percentage, progress bar, reset time, product breakdown,
+  and prepaid balance both in the **Providers & Keys** card and in the **Composer Quota Pill** whenever
+  an `xai` model is active.
+- **`starapi/startGrokSignIn` and `starapi/cancelGrokSignIn` RPCs** over `remote.starapi` (replaces
+  raw `/grok-auth/*` HTTP endpoints).
+- Tests: 8 files, 69 tests.
+
 ## 2.0.1 — 2026-12-08
 
 Field testing of 2.0.0 on Windows (ROG), macOS (Apple Silicon) and the dev box showed that toggling a

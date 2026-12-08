@@ -2,7 +2,7 @@
  * Relay group definitions, measured model fallbacks, availability/effort classifiers,
  * model-entry builders, and broken-profile repair detectors.
  */
-import type { GatewayId, GroupId, ProviderId } from '../shared/rpc-contract.js'
+import type { GatewayId, GroupId, ModelPricingView, ProviderId } from '../shared/rpc-contract.js'
 import type { ThirdPartyHostConfig } from '../settings.js'
 import { normalizeBaseURL } from './errors.js'
 
@@ -151,6 +151,14 @@ export type ReasoningEffortsMap = Record<string, string | null>
 export interface BuiltModelEntry {
   id: string
   name: string
+  input: Array<'text' | 'image'>
+  contextWindow?: number
+  maxTokens?: number
+  reasoningEfforts: ReasoningEffortsMap | false
+  pricing?: ModelPricingView
+}
+
+export interface ProbedRelayModelEntry extends BuiltModelEntry {
   input: ['text', 'image']
   contextWindow: number
   maxTokens: number
@@ -196,7 +204,7 @@ export function claudeContextWindow(id: string): number {
   return /(?:opus|sonnet|haiku)-4[.-]5/.test(id) ? 200_000 : 1_000_000
 }
 
-export function buildClaudeEntry(probe: ModelProbeOutcome): BuiltModelEntry {
+export function buildClaudeEntry(probe: ModelProbeOutcome): ProbedRelayModelEntry {
   const known = KNOWN_CLAUDE[probe.id]
   return {
     id: probe.id,
@@ -210,7 +218,7 @@ export function buildClaudeEntry(probe: ModelProbeOutcome): BuiltModelEntry {
   }
 }
 
-export function buildCodexEntry(probe: ModelProbeOutcome): BuiltModelEntry {
+export function buildCodexEntry(probe: ModelProbeOutcome): ProbedRelayModelEntry {
   const known = KNOWN_CODEX[probe.id]
   return {
     id: probe.id,
@@ -225,7 +233,7 @@ export function buildCodexEntry(probe: ModelProbeOutcome): BuiltModelEntry {
   }
 }
 
-export function buildRcEntry(probe: ModelProbeOutcome): BuiltModelEntry {
+export function buildRcEntry(probe: ModelProbeOutcome): ProbedRelayModelEntry {
   return {
     id: probe.id,
     name: probe.id,
@@ -237,7 +245,7 @@ export function buildRcEntry(probe: ModelProbeOutcome): BuiltModelEntry {
   }
 }
 
-export function buildRcCodexEntry(probe: ModelProbeOutcome): BuiltModelEntry {
+export function buildRcCodexEntry(probe: ModelProbeOutcome): ProbedRelayModelEntry {
   const known = KNOWN_RC_CODEX[probe.id] ?? KNOWN_CODEX[probe.id]
   return {
     id: probe.id,
@@ -265,6 +273,8 @@ export interface StoredModelLike {
   maxTokens?: number
   reasoningEfforts?: Record<string, string | null> | false | null
   compat?: Record<string, unknown>
+  /** Catalog-only pricing metadata; stripped before writing `llm-pi-ai` profile routes. */
+  pricing?: ModelPricingView
 }
 
 export interface StoredProviderProfile {
@@ -361,15 +371,28 @@ export function rcCodexRepairReasons(profile: StoredProviderProfile): string[] {
   return reasons
 }
 
+export function grokRepairReasons(profile: StoredProviderProfile | undefined): string[] {
+  if (!profile) return []
+  const reasons: string[] = []
+  const models = Array.isArray(profile.models) ? profile.models : []
+  if (models.some((model) => /imagine|image|video|embed|tts|whisper/i.test(String(model?.id ?? '')))) {
+    reasons.push('non-chat')
+  }
+  return reasons
+}
+
 export interface FamilyDefinition {
   readonly id: GroupId
   readonly providerId: ProviderId
+  readonly authKind: 'api-key' | 'oauth'
   readonly keyRef: string
   readonly displayName: string
   readonly api: 'anthropic-messages' | 'openai-responses'
   readonly gateway: GatewayId
   readonly defaultRoot: string
   readonly baseFor: (root: string) => string
+  /** Expected `baseURL` written on the `llm-pi-ai` profile (`undefined` for built-in OAuth catalog providers). */
+  readonly managedBaseUrl: (root: string) => string | undefined
   readonly compat: Record<string, unknown> | undefined
   readonly defaultLevels: readonly string[]
   readonly isModel: (id: string) => boolean
@@ -383,12 +406,14 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
   claude: {
     id: 'claude',
     providerId: 'starapi-claude',
+    authKind: 'api-key',
     keyRef: 'STARAPI_CLAUDE_API_KEY',
     displayName: 'StarAPI Claude',
     api: 'anthropic-messages',
     gateway: 'starapi',
     defaultRoot: 'https://www.starapi.io',
     baseFor: (root) => root,
+    managedBaseUrl: (root) => root,
     compat: {
       forceAdaptiveThinking: true,
       allowEmptySignature: true,
@@ -404,12 +429,14 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
   codex: {
     id: 'codex',
     providerId: 'starapi-codex',
+    authKind: 'api-key',
     keyRef: 'STARAPI_CODEX_API_KEY',
     displayName: 'StarAPI Codex',
     api: 'openai-responses',
     gateway: 'starapi',
     defaultRoot: 'https://www.starapi.io',
     baseFor: (root) => `${root}/v1`,
+    managedBaseUrl: (root) => `${root}/v1`,
     compat: undefined,
     defaultLevels: ['low', 'medium', 'high'],
     isModel: (id) => /^(gpt-|o\d|codex)/i.test(id) && !NON_CHAT_MODEL.test(id),
@@ -421,12 +448,14 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
   'rc-claude': {
     id: 'rc-claude',
     providerId: 'rc-claude',
+    authKind: 'api-key',
     keyRef: 'RC_CLAUDE_API_KEY',
     displayName: 'RC Claude',
     api: 'openai-responses',
     gateway: 'rc',
     defaultRoot: 'https://api.site',
     baseFor: (root) => `${root}/v1`,
+    managedBaseUrl: (root) => `${root}/v1`,
     compat: undefined,
     defaultLevels: ['low', 'medium', 'high'],
     isModel: (id) => id.startsWith('claude-'),
@@ -438,12 +467,14 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
   'rc-codex': {
     id: 'rc-codex',
     providerId: 'rc-codex',
+    authKind: 'api-key',
     keyRef: 'RC_CODEX_API_KEY',
     displayName: 'RC Codex',
     api: 'openai-responses',
     gateway: 'rc',
     defaultRoot: 'https://api.site',
     baseFor: (root) => `${root}/v1`,
+    managedBaseUrl: (root) => `${root}/v1`,
     compat: undefined,
     defaultLevels: ['low', 'medium', 'high'],
     isModel: (id) => /^(gpt-|o\d|codex)/i.test(id) && !NON_CHAT_MODEL.test(id) && !RC_CODEX_TOOL_MODEL.test(id),
@@ -453,6 +484,31 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
     entry: buildRcCodexEntry,
     repairReasons: rcCodexRepairReasons,
   },
+  'grok-xai': {
+    id: 'grok-xai',
+    providerId: 'xai',
+    authKind: 'oauth',
+    keyRef: '',
+    displayName: 'xAI (Grok)',
+    api: 'openai-responses',
+    gateway: 'xai',
+    defaultRoot: 'https://api.x.ai',
+    baseFor: (root) => `${root}/v1`,
+    managedBaseUrl: () => undefined,
+    compat: undefined,
+    defaultLevels: ['low', 'medium', 'high', 'xhigh'],
+    isModel: (id) => id.startsWith('grok-') && !/imagine|image|video|embed|tts|whisper/i.test(id),
+    isListedNonChat: (id) => /imagine|image|video|embed|tts|whisper/i.test(id),
+    probeKind: 'codex',
+    entry: buildCodexEntry,
+    repairReasons: grokRepairReasons,
+  },
+}
+
+function stripCatalogOnlyModelFields(model: StoredModelLike): StoredModelLike {
+  if (!model || typeof model !== 'object') return model
+  const { pricing: _pricing, ...clean } = model
+  return clean
 }
 
 /**
@@ -468,6 +524,18 @@ export function buildProviderProfile(
 ): StoredProviderProfile {
   const kept: StoredProviderProfile = existing !== null && typeof existing === 'object' ? { ...existing } : {}
   delete kept.modelOverrides
+  const cleanModels = models.map(stripCatalogOnlyModelFields)
+
+  // Built-in `llm-pi-ai` OAuth catalog provider (`xai`): omit `apiKeyEnv`, `api`, and `baseURL`
+  // so `dsh-llm-pi-ai` injects the refreshed `llm-pi-ai/xai` OAuth bearer token natively.
+  if (family.authKind === 'oauth') {
+    return {
+      ...kept,
+      displayName: typeof kept.displayName === 'string' && kept.displayName.length > 0 ? kept.displayName : family.displayName,
+      models: cleanModels,
+    }
+  }
+
   const keptCompat =
     kept.api === family.api && kept.compat !== null && typeof kept.compat === 'object' ? kept.compat : {}
   delete kept.compat
@@ -480,7 +548,7 @@ export function buildProviderProfile(
     baseURL: family.baseFor(root),
     reasoning: typeof kept.reasoning === 'string' && family.defaultLevels.includes(kept.reasoning) ? kept.reasoning : 'high',
     ...(Object.keys(compat).length > 0 ? { compat } : {}),
-    models: [...models],
+    models: cleanModels,
   }
 }
 

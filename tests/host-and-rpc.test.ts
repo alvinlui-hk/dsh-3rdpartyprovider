@@ -631,6 +631,8 @@ describe('v2.0.0 new features: hiddenModels, CatalogStore persistence, ProviderB
       'removeGroup',
       'readUsage',
       'testModel',
+      'startGrokSignIn',
+      'cancelGrokSignIn',
     ])
     expect(parseGroupRequest({ group: 'rc-codex' })).toEqual({ group: 'rc-codex' })
     expect(() => parseGroupRequest({ group: 'unknown' })).toThrow(TypeError)

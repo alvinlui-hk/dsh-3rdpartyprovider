@@ -12,6 +12,9 @@ import type {
   AllStatesResult,
   ConnectReportView,
   GatewayId,
+  GrokOauthNoticeView,
+  GrokOauthStateView,
+  GrokOauthStatus,
   GroupId,
   GroupJobView,
   GroupModelView,
@@ -30,6 +33,15 @@ import type { CatalogStore } from './catalog-store.js'
 import { normalizeKey, redact, StarapiError } from './errors.js'
 import { FAMILIES, rootFor } from './families.js'
 import type { FamilyDefinition, StoredModelLike } from './families.js'
+import {
+  deleteGrokCredential,
+  fetchGrokCatalog,
+  fetchGrokSubscriptionUsage,
+  GROK_CREDENTIAL_KEY,
+  isGrokSignedIn,
+  resolveAuthorizationService,
+  resolveGrokAccessToken,
+} from './grok.js'
 import {
   DEFAULT_PROBE_BUDGET_MS,
   DEFAULT_PROBE_TIMEOUT_MS,
@@ -85,6 +97,13 @@ export interface ControllerOptions {
   fetchImpl?: typeof fetch
 }
 
+interface GrokAttemptState {
+  status: GrokOauthStatus
+  notices: GrokOauthNoticeView[]
+  error: string | null
+  controller: AbortController
+}
+
 export class ThirdPartyController {
   private readonly _ctx: HostContextLike
   private readonly _backend: ProviderBackend
@@ -96,7 +115,9 @@ export class ThirdPartyController {
     codex: idleJob(),
     'rc-claude': idleJob(),
     'rc-codex': idleJob(),
+    'grok-xai': idleJob(),
   }
+  private _grokAttempt: GrokAttemptState | undefined
   private readonly _usageCache = new Map<GatewayId, UsageCacheEntry>()
   private _syncTail: Promise<void> = Promise.resolve()
   private _syncTimer: ReturnType<typeof setTimeout> | undefined
@@ -120,6 +141,10 @@ export class ThirdPartyController {
   }
 
   private async keyConfigured(family: FamilyDefinition): Promise<boolean> {
+    if (family.authKind === 'oauth') {
+      return isGrokSignedIn(this._ctx)
+    }
+    if (!family.keyRef) return false
     try {
       return (await this._ctx.credentials.describe(family.keyRef))?.configured === true
     } catch {
@@ -128,8 +153,29 @@ export class ThirdPartyController {
   }
 
   private async storedKey(family: FamilyDefinition): Promise<string | undefined> {
+    if (!family.keyRef) return undefined
     const hit = await this._ctx.credentials.resolve(family.keyRef)
     return typeof hit?.value === 'string' && hit.value.length > 0 ? hit.value : undefined
+  }
+
+  private getGrokOauthStateView(): GrokOauthStateView {
+    const auth = resolveAuthorizationService(this._ctx)
+    let desc: ReturnType<NonNullable<typeof auth>['describe']>
+    try {
+      desc = auth?.describe(GROK_CREDENTIAL_KEY)
+    } catch {
+      desc = undefined
+    }
+    const oauthMethod = desc?.methods?.find((m) => m.id === 'oauth')
+    const current = this._grokAttempt
+    return {
+      authAvailable: auth !== undefined,
+      methodLabel: typeof oauthMethod?.label === 'string' ? oauthMethod.label : null,
+      status: current?.status ?? 'idle',
+      inFlight: desc?.inFlight === true || current?.status === 'pending',
+      notices: current ? current.notices.map((n) => ({ ...n })) : [],
+      error: current?.error ?? null,
+    }
   }
 
   async getGroupState(group: GroupId): Promise<GroupStateView> {
@@ -156,12 +202,16 @@ export class ThirdPartyController {
             : []
         return {
           id: m.id,
+          ...(typeof m.name === 'string' && m.name.length > 0 && m.name !== m.id ? { name: m.name } : {}),
           hideKey,
           providerId: family.providerId,
           group: family.id,
           efforts,
+          ...(m.reasoningEfforts === false ? { effortsDisabled: true } : {}),
           maxTokens: typeof m.maxTokens === 'number' ? m.maxTokens : null,
           contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : null,
+          ...(Array.isArray(m.input) ? { input: [...m.input] } : {}),
+          ...(m.pricing ? { pricing: { ...m.pricing } } : {}),
           hidden: hidden.has(hideKey),
           ...(rep ? { verified: rep.verified } : {}),
           ...(rep?.reason ? { reason: rep.reason } : {}),
@@ -187,6 +237,7 @@ export class ThirdPartyController {
       job: { ...this._jobs[group] },
       report,
       lastSync: this._lastSync[group] ?? null,
+      ...(family.authKind === 'oauth' ? { oauth: this.getGrokOauthStateView() } : {}),
     }
   }
 
@@ -208,10 +259,103 @@ export class ThirdPartyController {
     }
   }
 
+  async startGrokSignIn(): Promise<GroupStateView> {
+    const auth = resolveAuthorizationService(this._ctx)
+    if (!auth) {
+      throw new StarapiError('GROK_AUTH_UNAVAILABLE', 'authorization service is not available in this profile')
+    }
+    if (this._grokAttempt?.status === 'pending') {
+      return this.getGroupState('grok-xai')
+    }
+
+    const next: GrokAttemptState = {
+      status: 'pending',
+      notices: [],
+      error: null,
+      controller: new AbortController(),
+    }
+    this._grokAttempt = next
+
+    void auth
+      .begin({
+        key: GROK_CREDENTIAL_KEY,
+        method: 'oauth',
+        signal: next.controller.signal,
+        interaction: {
+          notify(notice) {
+            next.notices.push({
+              message: typeof notice?.message === 'string' ? notice.message : '',
+              ...(typeof notice?.url === 'string' && notice.url.length > 0 ? { url: notice.url } : {}),
+              ...(typeof notice?.code === 'string' && notice.code.length > 0 ? { code: notice.code } : {}),
+            })
+            if (next.notices.length > 20) {
+              next.notices.splice(0, next.notices.length - 20)
+            }
+          },
+          prompt() {
+            return Promise.reject(new Error('Grok device sign-in does not accept manual prompts'))
+          },
+        },
+      })
+      .then(async (outcome) => {
+        if (this._grokAttempt !== next) return
+        if (outcome.status !== 'authorized') {
+          next.status = outcome.status === 'cancelled' ? 'cancelled' : 'failed'
+          return
+        }
+        next.status = 'authorized'
+        this.invalidateUsageCache('xai')
+        if (!this._jobs['grok-xai'].running) {
+          try {
+            await this.startConnect('grok-xai')
+          } catch (err) {
+            this._ctx.logger?.warn?.(`starapi: grok-xai post-login model sync failed: ${syncErrorText(err)}`)
+          }
+        }
+      })
+      .catch((error) => {
+        if (this._grokAttempt !== next) return
+        if (next.controller.signal.aborted) {
+          next.status = 'cancelled'
+          next.error = null
+        } else {
+          next.status = 'failed'
+          next.error = syncErrorText(error)
+        }
+      })
+
+    return this.getGroupState('grok-xai')
+  }
+
+  async cancelGrokSignIn(): Promise<GroupStateView> {
+    const auth = resolveAuthorizationService(this._ctx)
+    try {
+      auth?.cancel(GROK_CREDENTIAL_KEY)
+    } catch {
+      /* ignore cancel error if already settled */
+    }
+    try {
+      this._grokAttempt?.controller.abort()
+    } catch {
+      /* ignore */
+    }
+    if (this._grokAttempt && this._grokAttempt.status === 'pending') {
+      this._grokAttempt = { ...this._grokAttempt, status: 'cancelled', error: null }
+    }
+    return this.getGroupState('grok-xai')
+  }
+
   async startConnect(group: GroupId, rawKey?: string): Promise<GroupStateView> {
     const family = FAMILIES[group]
     if (this._jobs[group].running) {
       throw new StarapiError('BUSY', 'a connect run is already in progress')
+    }
+    if (family.authKind === 'oauth') {
+      this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
+      this._catalog.clearReport(group)
+      this.invalidateUsageCache(family.gateway)
+      void this.runGrokConnectJob(family)
+      return this.getGroupState(group)
     }
     const typedKey = rawKey === undefined || rawKey === null || rawKey === '' ? undefined : normalizeKey(rawKey)
     this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
@@ -219,6 +363,62 @@ export class ThirdPartyController {
     this.invalidateUsageCache(family.gateway)
     void this.runConnectJob(family, typedKey)
     return this.getGroupState(group)
+  }
+
+  private async runGrokConnectJob(family: FamilyDefinition): Promise<void> {
+    const update = (patch: Partial<GroupJobView>): void => {
+      this._jobs[family.id] = { ...this._jobs[family.id], ...patch }
+    }
+    let tokenForRedaction: string | undefined
+    try {
+      this._backend.assertAvailable()
+      update({ phase: 'key' })
+      const token = await resolveGrokAccessToken(this._ctx, this._fetchImpl)
+      tokenForRedaction = token
+
+      update({ phase: 'models', done: 0, total: 0 })
+      const { entries, skipped } = await fetchGrokCatalog(
+        token,
+        this._fetchImpl,
+        this._ctx.logger,
+        (done, total) => update({ done, total }),
+      )
+
+      update({ phase: 'saving' })
+      const report: ConnectReportView = {
+        at: Date.now(),
+        models: entries.map((entry) => ({
+          id: entry.id,
+          verified: true,
+          maxTokens: entry.maxTokens ?? 0,
+        })),
+        dropped: [],
+        skipped,
+        upstreamDown: false,
+      }
+
+      const existingProfile = this._backend.readProfile(family)
+      this._catalog.setConnected(family.id, entries, report, existingProfile)
+
+      const root = this.resolveRoot(family)
+      const hidden = this.hiddenSet()
+      const visible = entries.filter((entry) => !hidden.has(modelHideKey(family.providerId, entry.id)))
+      await this._backend.writeModels(family, root, visible, this._catalog.get(family.id)?.preservedProfile)
+
+      this.invalidateUsageCache(family.gateway)
+      update({ running: false, phase: 'done', error: null, detail: null, finishedAt: Date.now() })
+    } catch (error) {
+      const secrets = tokenForRedaction ? [tokenForRedaction] : []
+      const detail = error instanceof StarapiError ? redact(error.detail, secrets) : redact(error, secrets)
+      this._ctx.logger?.warn?.(`starapi: ${family.id} sync failed: ${detail}`)
+      update({
+        running: false,
+        phase: 'failed',
+        error: error instanceof StarapiError ? error.code : 'FAILED',
+        detail,
+        finishedAt: Date.now(),
+      })
+    }
   }
 
   private async runConnectJob(family: FamilyDefinition, typedKey: string | undefined): Promise<void> {
@@ -271,7 +471,7 @@ export class ThirdPartyController {
         models: kept.map((probe, idx) => ({
           id: probe.id,
           verified: probe.verified === true,
-          maxTokens: entries[idx]!.maxTokens,
+          maxTokens: entries[idx]!.maxTokens ?? 0,
           ...(probe.reason === undefined ? {} : { reason: probe.reason }),
         })),
         dropped: probes.filter((probe) => probe.state === 'missing').map((probe) => probe.id),
@@ -310,7 +510,15 @@ export class ThirdPartyController {
     await this._backend.removeProfile(family)
     this._catalog.remove(group)
     if (forgetKey) {
-      await this._ctx.credentials.unset(family.keyRef)
+      if (family.authKind === 'oauth') {
+        if (this._grokAttempt?.status === 'pending') {
+          await this.cancelGrokSignIn()
+        }
+        this._grokAttempt = undefined
+        await deleteGrokCredential(this._ctx)
+      } else if (family.keyRef) {
+        await this._ctx.credentials.unset(family.keyRef)
+      }
     }
     this.invalidateUsageCache(family.gateway)
     this._jobs[group] = idleJob()
@@ -357,7 +565,7 @@ export class ThirdPartyController {
             typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
         )
         const root = this.resolveRoot(family)
-        const expectedBaseUrl = family.baseFor(root)
+        const expectedBaseUrl = family.managedBaseUrl(root)
         const currentIds = (liveProfile?.models ?? []).map((m) => m.id).join('\0')
         const nextIds = visible.map((m) => m.id).join('\0')
 
@@ -421,6 +629,11 @@ export class ThirdPartyController {
   dispose(): void {
     if (this._syncTimer !== undefined) clearTimeout(this._syncTimer)
     this._syncTimer = undefined
+    try {
+      this._grokAttempt?.controller.abort()
+    } catch {
+      /* already settled */
+    }
   }
 
   invalidateUsageCache(gateway?: GatewayId): void {
@@ -458,7 +671,83 @@ export class ThirdPartyController {
     return { family: FAMILIES[candidates[0]!], key: undefined }
   }
 
+  private async readGrokUsage(force: boolean): Promise<UsageSnapshot> {
+    const gateway: GatewayId = 'xai'
+    const group: GroupId = 'grok-xai'
+    let entry = this._usageCache.get(gateway)
+    if (!entry) {
+      entry = {}
+      this._usageCache.set(gateway, entry)
+    }
+
+    while (entry.inflight) {
+      const existing = entry.inflight
+      if (!force || entry.inflightForced) {
+        return existing
+      }
+      await existing.catch(() => undefined)
+    }
+
+    const now = Date.now()
+    if (!force && entry.snapshot?.status === 'ok' && entry.fetchedAt !== undefined && now - entry.fetchedAt < USAGE_CACHE_MS) {
+      return entry.snapshot
+    }
+
+    const run = (async (): Promise<UsageSnapshot> => {
+      let tokenForRedaction: string | undefined
+      try {
+        const token = await resolveGrokAccessToken(this._ctx, this._fetchImpl)
+        tokenForRedaction = token
+        const subscription = await fetchGrokSubscriptionUsage(token, this._fetchImpl)
+        const snap: UsageSnapshot = {
+          status: 'ok',
+          gateway,
+          group,
+          updatedAt: new Date().toISOString(),
+          balance: subscription.prepaidBalance ?? null,
+          unit: subscription.prepaidBalance !== undefined ? 'USD' : null,
+          todayRequests: null,
+          todayTokens: null,
+          subscription,
+        }
+        entry.snapshot = snap
+        entry.fetchedAt = Date.now()
+        return snap
+      } catch (error) {
+        const secrets = tokenForRedaction ? [tokenForRedaction] : []
+        const code = error instanceof StarapiError ? error.code : 'UPSTREAM'
+        const detail = error instanceof StarapiError ? redact(error.detail, secrets) : redact(error, secrets)
+        return {
+          status: 'error',
+          gateway,
+          group,
+          updatedAt: new Date().toISOString(),
+          balance: null,
+          unit: null,
+          todayRequests: null,
+          todayTokens: null,
+          subscription: null,
+          error: { code, detail },
+        }
+      }
+    })()
+
+    entry.inflight = run
+    entry.inflightForced = force
+    try {
+      return await run
+    } finally {
+      if (entry.inflight === run) {
+        entry.inflight = undefined
+        entry.inflightForced = false
+      }
+    }
+  }
+
   async readUsage(req?: ReadUsageRequest): Promise<UsageSnapshot> {
+    if (req?.gateway === 'xai' || req?.group === 'grok-xai') {
+      return this.readGrokUsage(req?.force === true)
+    }
     const resolved = await this.resolveGroupForUsage(req)
     const { family, key } = resolved
     const gateway = family.gateway

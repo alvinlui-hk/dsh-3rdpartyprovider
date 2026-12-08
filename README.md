@@ -1,8 +1,8 @@
 # 3rdPartyProvider for DSH
 
-喺 DeepSeek Harness（DSH）一站式管理四個第三方中轉（relay）供應商：**StarAPI Claude**、**StarAPI Codex（GPT）**、**RC Claude**、**RC Codex（GPT）**（RC 即係 `api.site`）。裝好之後喺 **設定 → 3rdPartyProvider** 貼入對應分組嘅 API Key，插件會自動偵測帳號可用模型與思考級別、支援隨時開關顯示／隱藏模型，並喺對話輸入框旁即時顯示中轉站餘額與今日用量。
+喺 DeepSeek Harness（DSH）一站式管理四個第三方中轉（relay）供應商同 **Grok（xAI 訂閱）**：**StarAPI Claude**、**StarAPI Codex（GPT）**、**RC Claude**、**RC Codex（GPT）**（RC 即係 `api.site`）以及 **Grok（SuperGrok / X Premium 設備碼 OAuth 免 API Key 登入）**。裝好之後喺 **設定 → 3rdPartyProvider** 貼入對應分組嘅 API Key 或用 xAI 訂閱登入，插件會自動偵測／同步帳號可用模型與思考級別、支援隨時開關顯示／隱藏模型，並喺對話輸入框旁即時顯示中轉站餘額或 Grok 訂閱用量百分比。
 
-非官方插件，同 StarAPI、RightAPI（api.site）、OpenAI、Anthropic、DeepSeek 冇關係。README 下面有作者提供、含推薦碼嘅供應商註冊連結；按供應商計劃條款，使用推薦連結可能令作者獲得推薦獎勵。
+非官方插件，同 StarAPI、RightAPI（api.site）、xAI、OpenAI、Anthropic、DeepSeek 冇關係。Grok（xAI 訂閱）整合部分改編自開源項目 [`TuDouPn/dsh-grok-xai`](https://github.com/TuDouPn/dsh-grok-xai)（MIT License）。README 下面有作者提供、含推薦碼嘅中轉供應商註冊連結；按供應商計劃條款，使用推薦連結可能令作者獲得推薦獎勵。
 
 > **v2.0 新升級亮點**
 >
@@ -138,7 +138,7 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 
 ## 使用
 
-1. **供應商與 Key**：去 **設定 → 3rdPartyProvider → 供應商與 Key**，喺對應分組卡片貼上 API Key 並㩒 **連接並偵測**（如之前已存 Key 可直接㩒 **用已儲存嘅 Key 連接**）。插件會驗證 Key、逐個測試模型（大約半分鐘至一分鐘一組），然後寫入設定。如舊有手動設定有誤，卡片會提示原因並提供一鍵 **修復**；你自己加嘅 `displayName`、`headers` 之類嘅欄位會保留，其他供應商唔會郁。
+1. **供應商與 Key**：去 **設定 → 3rdPartyProvider → 供應商與 Key**，喺中轉分組卡片貼上 API Key 並㩒 **連接並偵測**（如之前已存 Key 可直接㩒 **用已儲存嘅 Key 連接**）；或者喺 **Grok（xAI 訂閱）** 卡片㩒 **登入 SuperGrok / X Premium**，打開驗證頁輸入一次性代碼即可免 Key 登入並同步 xAI 實時模型、推理級別與價格（如果你之前裝過獨立版 `dsh-grok-xai`，請喺插件頁停用或移除舊插件，現有 `llm-pi-ai/xai` OAuth 登入同模型設定會自動無縫沿用，唔使重新登入）。如舊有手動設定有誤，卡片會提示原因並提供一鍵 **修復**；你自己加嘅 `displayName`、`headers` 之類嘅欄位會保留，其他供應商唔會郁。
 2. **模型開關與測試**：去 **模型** 分頁，可搜尋模型或點擊開關即時顯示／隱藏模型（`hiddenModels`），並用下方 **快速測試調用** 驗證路線與思考級別。隱藏一組全部模型會暫時移除該組路線，重新開返唔使再偵測。2.0.1 起，模型清單上面每個已連接嘅組都有一行同步狀態：灰色即係已同步；警告色即係有問題，例如「同步失敗」會附錯誤原文，「需要修復」即係嗰組未㩒 **修復** 之前，開關唔會生效。測試或者報問題時，請將呢幾行原文抄低。
 3. **對話餘額藥丸**：喺對話輸入框揀選 `StarAPI Claude`、`StarAPI Codex`、`RC Claude` 或 `RC Codex` 下嘅模型，輸入框旁會自動顯示中轉餘額藥丸，點擊可查看今日請求數與 Token 或手動刷新。
 4. **連接與高級**：如需改用鏡像域名（`roots`）、調整探測逾時、或開關餘額藥丸與刷新間隔，喺 **連接與高級** 分頁修改後㩒 **儲存高級設定** 即時生效。

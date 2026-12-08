@@ -16,7 +16,7 @@ export interface ClientLocaleServiceLike {
 
 export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'settings.title': '3rdPartyProvider',
-  'settings.subtitle': '管理 StarAPI 同 RC（api.site）第三方模型中轉服務：自動偵測可用模型與思考級別、按需隱藏模型，並喺對話框旁顯示實時餘額。',
+  'settings.subtitle': '管理 StarAPI、RC（api.site）第三方中轉同 Grok（xAI 訂閱）：自動偵測／同步模型與思考級別、按需隱藏模型，並喺對話框旁顯示實時餘額或訂閱用量。',
   'settings.tablist': '3rdPartyProvider 設定分頁',
   'settings.tab.providers': '供應商與 Key',
   'settings.tab.models': '模型',
@@ -32,10 +32,12 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'group.title.codex': 'StarAPI Codex',
   'group.title.rc-claude': 'RC Claude',
   'group.title.rc-codex': 'RC Codex',
+  'group.title.grok-xai': 'Grok（xAI 訂閱）',
   'group.intro.claude': '貼上 StarAPI Claude 分組嘅 API Key，自動偵測可用 Claude 模型並開啟 adaptive thinking。Key 只會存入本機憑證庫。',
   'group.intro.codex': '貼上 StarAPI Codex 分組嘅 API Key，自動偵測可用 GPT 模型同真實思考級別（StarAPI 將 "none" 當 medium 跑，故唔提供「關」）。Key 只會存入本機憑證庫。',
   'group.intro.rc-claude': '貼上 RC（api.site）Claude 分組嘅 API Key，自動偵測可用 Claude 模型同思考級別（RC 行 OpenAI Responses，假關唔提供）。Key 只會存入本機憑證庫。',
   'group.intro.rc-codex': '貼上 RC（api.site）Codex 分組嘅 API Key，核對回傳級別，只喺 none 真係關到思考嘅模型提供「關」。Key 只會存入本機憑證庫。',
+  'group.intro.grok-xai': '用 SuperGrok 或 X Premium 訂閱經 xAI 設備碼 OAuth 登入（免 API Key）。登入後自動同步 xAI 實時模型、推理級別與價格，憑證由 DSH 憑證庫保管並自動續期。',
   'group.storedKeyHint': '憑證庫已經存有呢個分組嘅 Key，可以直接連接而唔使再貼。',
 
   'badge.checking': '檢查緊…',
@@ -106,7 +108,13 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'models.unverifiedTag': '未驗證',
   'models.contextMeta': '上下文 {value}',
   'models.maxOutMeta': '輸出 {value}',
+  'models.priceMeta': '輸入 {input} · 輸出 {output} /1M',
+  'models.cachedPriceTitle': '緩存輸入：{price} /1M',
+  'models.longCtxPriceTitle': '長上下文（> {threshold}）：輸入 {input} / 輸出 {output} /1M',
   'models.effortsMeta': '思考：{value}',
+  'models.reasoningFixed': '固定（無強度選項）',
+  'models.reasoningNone': '非推理',
+  'models.imageTag': '圖片',
   'models.sync.written': '已同步到模型選擇器',
   'models.sync.unchanged': '已同步',
   'models.sync.removed': '已同步：全部隱藏，已暫時移除呢組',
@@ -122,6 +130,7 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'test.modelLabel': '模型',
   'test.effortLabel': '思考級別',
   'test.defaultEffort': '預設（high）',
+  'test.modelDefaultEffort': '模型預設',
   'test.run': '發送測試',
   'test.running': '測試緊…',
   'test.thought': '有思考',
@@ -135,7 +144,7 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'advanced.rootInvalid': '請輸入有效嘅 http:// 或 https:// 網址（或留空用預設值）。',
   'advanced.pillTitle': '對話輸入框餘額藥丸與探測預算',
   'advanced.pillEnabled.label': '喺對話輸入框旁顯示中轉站餘額藥丸',
-  'advanced.pillEnabled.desc': '當對話揀中 StarAPI 或 RC 模型時，自動顯示該中轉站餘額，點擊可查看今日請求數同 Token。',
+  'advanced.pillEnabled.desc': '當對話揀中 StarAPI、RC 或 Grok（xAI）模型時，自動顯示中轉餘額或訂閱用量，點擊可查看詳情。',
   'advanced.pollMinutes.label': '餘額自動刷新間隔（分鐘）',
   'advanced.pollMinutes.desc': '預設 5 分鐘（範圍 0–60）；設為 0 代表唔自動輪詢，只喺展開或㩒刷新時讀取。',
   'advanced.probeTimeoutMs.label': '單次模型探測逾時（毫秒）',
@@ -176,12 +185,44 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'err.LLM_UNAVAILABLE': 'DSH 模型服務未載入，請重開 DeepSeek Harness。',
   'err.HOST': '連唔到插件後台服務，請重新整理頁面或確認插件已啟用。',
   'err.UNAUTHORIZED': '未登入或者頁面來源被拒絕（HTTP {detail}）。重新整理頁面；如果仍然失敗，請重開 DeepSeek Harness。',
+  'err.GROK_SIGN_IN_REQUIRED': '尚未登入 xAI 或訂閱憑證已過期，請重新登入 SuperGrok / X Premium。',
+  'err.GROK_TOKEN_REFRESH_FAILED': 'xAI OAuth 憑證自動續期失敗（{detail}），請重新登入。',
+  'err.GROK_AUTH_UNAVAILABLE': '目前 DSH profile 未載入 authorization 服務，無法啟動 xAI OAuth 登入。',
   'err.OTHER': '錯誤：{detail}',
+
+  'grok.badge.signedIn': '已登入',
+  'grok.badge.notSignedIn': '未登入',
+  'grok.badge.pending': '等待驗證',
+  'grok.badge.failed': '登入失敗',
+  'grok.action.signIn': '登入 SuperGrok / X Premium',
+  'grok.action.cancelSignIn': '取消登入',
+  'grok.action.syncModels': '同步實時模型',
+  'grok.action.resyncModels': '重新同步模型',
+  'grok.action.openPage': '打開 xAI 驗證頁',
+  'grok.action.copyCode': '複製代碼',
+  'grok.action.copied': '已複製',
+  'grok.action.signOut': '退出登入',
+  'grok.action.signOutConfirm': '確定退出？再㩒一次',
+  'grok.action.forgetOauth': '同時退出 xAI 登入',
+  'grok.starting': '向 xAI 申請緊登入驗證碼…',
+  'grok.deviceHint': '喺打開嘅 xAI 頁面輸入下面嘅一次性驗證碼，完成後呢度會自動更新並同步模型：',
+  'grok.signedInNotSynced': '已登入 xAI，但模型清單仲未寫入；㩒「同步實時模型」即可加入模型選擇器。',
+  'grok.authUnavailable': '目前 DSH 環境未啟用 authorization 服務，暫時無法發起設備碼登入。',
+  'grok.phase.models': '讀取緊模型與推理能力 {done} / {total}…',
+  'grok.usage.weekly': '本週訂閱用量',
+  'grok.usage.monthly': '本月訂閱用量',
+  'grok.usage.quota': '訂閱用量',
+  'grok.usage.plan': '訂閱方案',
+  'grok.usage.resetAt': '重置時間',
+  'grok.usage.resetInline': '重置於 {time}',
+  'grok.usage.products': '分項用量',
+  'grok.usage.prepaid': '預付餘額',
+  'grok.usage.prepaidInline': '預付餘額 {balance}',
 }
 
 export const CLIENT_LOCALE_EN: Record<string, string> = {
   'settings.title': '3rdPartyProvider',
-  'settings.subtitle': 'Manage StarAPI and RC (api.site) model relays: auto-detect callable models and thinking levels, toggle visible models, and view live relay balance beside the composer.',
+  'settings.subtitle': 'Manage StarAPI & RC (api.site) relays and Grok (xAI subscription): auto-detect/sync callable models and thinking levels, toggle visible models, and view live balance or quota beside the composer.',
   'settings.tablist': '3rdPartyProvider settings tabs',
   'settings.tab.providers': 'Providers & Keys',
   'settings.tab.models': 'Models',
@@ -197,10 +238,12 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'group.title.codex': 'StarAPI Codex',
   'group.title.rc-claude': 'RC Claude',
   'group.title.rc-codex': 'RC Codex',
+  'group.title.grok-xai': 'Grok (xAI Subscription)',
   'group.intro.claude': 'Paste your StarAPI Claude group API key to auto-detect callable Claude models with adaptive thinking enabled. Keys stay in the local credential store.',
   'group.intro.codex': 'Paste your StarAPI Codex group API key to auto-detect callable GPT models and verified thinking levels ("none" runs as medium on StarAPI, so Off is omitted).',
   'group.intro.rc-claude': 'Paste your RC (api.site) Claude API key to auto-detect callable Claude models over OpenAI Responses (fake Off is omitted).',
   'group.intro.rc-codex': 'Paste your RC (api.site) Codex API key to auto-detect callable GPT models and echoed thinking levels (Off is offered only where "none" genuinely disables thinking).',
+  'group.intro.grok-xai': 'Sign in with a SuperGrok or X Premium subscription via xAI device-code OAuth (no API key needed). Syncs live xAI models, reasoning levels, and pricing; DSH stores and auto-refreshes the token.',
   'group.storedKeyHint': 'A key for this group is already stored in credentials; you can connect directly without pasting it again.',
 
   'badge.checking': 'Checking…',
@@ -271,7 +314,13 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'models.unverifiedTag': 'Unverified',
   'models.contextMeta': 'Context {value}',
   'models.maxOutMeta': 'Max out {value}',
+  'models.priceMeta': 'In {input} · Out {output} /1M',
+  'models.cachedPriceTitle': 'Cached in: {price} /1M',
+  'models.longCtxPriceTitle': 'Long context (> {threshold}): in {input} / out {output} /1M',
   'models.effortsMeta': 'Thinking: {value}',
+  'models.reasoningFixed': 'Fixed (no level knob)',
+  'models.reasoningNone': 'Non-reasoning',
+  'models.imageTag': 'Vision',
   'models.sync.written': 'Synced to the model picker',
   'models.sync.unchanged': 'In sync',
   'models.sync.removed': 'Synced: all hidden, group temporarily removed',
@@ -287,6 +336,7 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'test.modelLabel': 'Model',
   'test.effortLabel': 'Thinking level',
   'test.defaultEffort': 'default (high)',
+  'test.modelDefaultEffort': 'model default',
   'test.run': 'Run test',
   'test.running': 'Testing…',
   'test.thought': 'thought',
@@ -300,7 +350,7 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'advanced.rootInvalid': 'Enter a valid http:// or https:// URL (or leave empty for default).',
   'advanced.pillTitle': 'Composer balance pill & probe budgets',
   'advanced.pillEnabled.label': 'Show relay balance pill beside the conversation composer',
-  'advanced.pillEnabled.desc': 'Automatically displays relay balance when a StarAPI or RC model is selected, with a popover for today\'s requests and tokens.',
+  'advanced.pillEnabled.desc': 'Automatically displays relay balance or subscription quota when a StarAPI, RC, or Grok (xAI) model is selected, with a detail popover.',
   'advanced.pollMinutes.label': 'Balance auto-refresh interval (minutes)',
   'advanced.pollMinutes.desc': 'Default 5 min (range 0–60); 0 disables background polling and refreshes on demand.',
   'advanced.probeTimeoutMs.label': 'Single probe timeout (ms)',
@@ -341,7 +391,39 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'err.LLM_UNAVAILABLE': 'The DSH model service is not loaded. Restart DeepSeek Harness.',
   'err.HOST': 'Plugin host service is not reachable. Reload the page or verify the plugin is enabled.',
   'err.UNAUTHORIZED': 'Not signed in, or this page was rejected (HTTP {detail}). Reload the page; if it persists, restart DeepSeek Harness.',
+  'err.GROK_SIGN_IN_REQUIRED': 'Not signed in to xAI or your subscription session expired. Sign in again.',
+  'err.GROK_TOKEN_REFRESH_FAILED': 'Failed to refresh xAI OAuth token ({detail}). Please sign in again.',
+  'err.GROK_AUTH_UNAVAILABLE': 'DSH authorization service is not loaded in this profile.',
   'err.OTHER': 'Error: {detail}',
+
+  'grok.badge.signedIn': 'Signed in',
+  'grok.badge.notSignedIn': 'Not signed in',
+  'grok.badge.pending': 'Waiting for sign-in',
+  'grok.badge.failed': 'Sign-in failed',
+  'grok.action.signIn': 'Sign in with SuperGrok / X Premium',
+  'grok.action.cancelSignIn': 'Cancel sign-in',
+  'grok.action.syncModels': 'Sync live models',
+  'grok.action.resyncModels': 'Re-sync models',
+  'grok.action.openPage': 'Open xAI sign-in page',
+  'grok.action.copyCode': 'Copy code',
+  'grok.action.copied': 'Copied',
+  'grok.action.signOut': 'Sign out',
+  'grok.action.signOutConfirm': 'Confirm sign-out',
+  'grok.action.forgetOauth': 'Also sign out of xAI',
+  'grok.starting': 'Requesting a sign-in code from xAI…',
+  'grok.deviceHint': 'Enter the one-time code below on the xAI verification page; this card will update and sync models automatically:',
+  'grok.signedInNotSynced': 'Signed in to xAI, but models are not synced yet. Click "Sync live models" to add them to the model picker.',
+  'grok.authUnavailable': 'The DSH authorization service is unavailable in this profile, so device-code sign-in cannot be started.',
+  'grok.phase.models': 'Reading models & reasoning capabilities {done} / {total}…',
+  'grok.usage.weekly': 'Weekly subscription usage',
+  'grok.usage.monthly': 'Monthly subscription usage',
+  'grok.usage.quota': 'Subscription usage',
+  'grok.usage.plan': 'Plan',
+  'grok.usage.resetAt': 'Resets at',
+  'grok.usage.resetInline': 'Resets {time}',
+  'grok.usage.products': 'Breakdown',
+  'grok.usage.prepaid': 'Prepaid balance',
+  'grok.usage.prepaidInline': 'Prepaid {balance}',
 }
 
 export type TranslateFn = (key: string, params?: Record<string, string | number>) => string
@@ -423,6 +505,30 @@ export function formatBalance(balance: number | null | undefined, unit: string |
     return `$${rounded}`
   }
   return unit ? `${rounded} ${unit}` : rounded
+}
+
+/** Format per-1M-token USD price (`$2`, `$0.20`, `$0.05`). */
+export function formatUsdPerMillion(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
+  if (Number.isInteger(value)) return `$${value}`
+  return `$${value.toFixed(2)}`
+}
+
+/** Format an ISO timestamp in local short date/time form. */
+export function formatShortTime(iso: string | undefined): string {
+  if (!iso) return '—'
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return iso
+  try {
+    return new Date(ms).toLocaleString(undefined, {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  } catch {
+    return iso
+  }
 }
 
 /** Localize a coded RPC or domain error. */

@@ -173,7 +173,9 @@ export function ThirdPartySettingsCard({
     }
   }, [api, remote, loadStates, loadSettings])
 
-  const anyJobRunning = GROUP_IDS.some((id) => groups[id]?.job.running === true)
+  const anyJobRunning = GROUP_IDS.some(
+    (id) => groups[id]?.job.running === true || groups[id]?.oauth?.inFlight === true,
+  )
   React.useEffect(() => {
     if (!anyJobRunning) return undefined
     const timer = setInterval(() => {

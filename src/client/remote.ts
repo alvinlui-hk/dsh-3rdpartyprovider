@@ -3,6 +3,7 @@
  * Never lists `remote.starapi` in `inject`; queries it dynamically after `$mount`.
  */
 import {
+  GATEWAY_IDS,
   GROUP_META,
   PACKAGE_NAME,
   REMOTE_SERVICE_NAME,
@@ -95,6 +96,9 @@ interface RawStarapiRemoteFace {
   removeGroup?(req: RemoveGroupRequest): Promise<unknown>
   readUsage?(req?: ReadUsageRequest): Promise<unknown>
   testModel?(req: TestModelRequest): Promise<unknown>
+  /** v2.1.0+: Grok xAI device-code OAuth controls. */
+  startGrokSignIn?(): Promise<unknown>
+  cancelGrokSignIn?(): Promise<unknown>
 }
 
 export interface PillConfigSnapshot {
@@ -110,6 +114,8 @@ export interface StarapiClientApi {
   startConnect(group: GroupId, key?: string): Promise<GroupStateView>
   removeGroup(group: GroupId, forgetKey?: boolean): Promise<GroupStateView>
   testModel(req: TestModelRequest): Promise<TestModelResult>
+  startGrokSignIn(): Promise<GroupStateView>
+  cancelGrokSignIn(): Promise<GroupStateView>
 
   readGatewayUsage(gateway: GatewayId, options?: { group?: GroupId; force?: boolean }): Promise<UsageSnapshot>
   getCachedGatewayUsage(gateway: GatewayId): UsageSnapshot | null
@@ -149,10 +155,15 @@ export async function mountStarapiRemote(ctx: ClientContextLike): Promise<() => 
   return typeof unmount === 'function' ? unmount : () => undefined
 }
 
-/** SWR merge: retain previous valid balance figures if a background refresh hits a transient blip. */
+/** SWR merge: retain previous valid balance or subscription quota if a background refresh hits a transient blip. */
 export function mergeUsageSnapshot(prev: UsageSnapshot | null, next: UsageSnapshot): UsageSnapshot {
   if (next.status === 'ok') return next
-  if (prev && prev.status === 'ok' && prev.gateway === next.gateway && prev.balance !== null) {
+  if (
+    prev
+    && prev.status === 'ok'
+    && prev.gateway === next.gateway
+    && (prev.balance !== null || prev.subscription != null)
+  ) {
     return {
       ...prev,
       ...(next.error ? { error: next.error } : {}),
@@ -202,7 +213,7 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
   }
 
   const invalidateGateway = (target: GatewayId | 'all'): void => {
-    const targets: GatewayId[] = target === 'all' ? ['starapi', 'rc'] : [target]
+    const targets: GatewayId[] = target === 'all' ? [...GATEWAY_IDS] : [target]
     for (const gw of targets) {
       usageEpochs.set(gw, epochFor(gw) + 1)
       for (const key of inflightUsage.keys()) {
@@ -257,6 +268,18 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
 
     testModel(req) {
       return call<TestModelResult>((face) => face.testModel?.(req), TEST_CALL_TIMEOUT_MS)
+    },
+
+    async startGrokSignIn() {
+      const next = await call<GroupStateView>((face) => face.startGrokSignIn?.())
+      for (const fn of stateListeners) fn()
+      return next
+    },
+
+    async cancelGrokSignIn() {
+      const next = await call<GroupStateView>((face) => face.cancelGrokSignIn?.())
+      for (const fn of stateListeners) fn()
+      return next
     },
 
     readGatewayUsage(gateway, options) {

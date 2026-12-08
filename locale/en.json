@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "3rdPartyProvider for DSH",
-    "description": "Manage third-party model relays from Settings → 3rdPartyProvider: paste each group's API key for automatic model and thinking-level detection, toggle visible models, and view live relay balance in a composer pill. Supports StarAPI Claude, StarAPI Codex, RC Claude, and RC Codex."
+    "description": "Manage third-party model relays and subscriptions from Settings → 3rdPartyProvider: paste API keys or sign in with SuperGrok / X Premium for automatic model and thinking-level detection, toggle visible models, and view live balance or quota in a composer pill. Supports StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, and Grok (xAI)."
   }
 }

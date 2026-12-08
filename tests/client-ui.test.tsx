@@ -61,6 +61,8 @@ function createFakeClientApi(initialGroups?: Partial<Record<GroupId, GroupStateV
     getGroupState: async (group) => groups[group],
     startConnect: async (group) => groups[group],
     removeGroup: async (group) => groups[group],
+    startGrokSignIn: async () => groups['grok-xai'],
+    cancelGrokSignIn: async () => groups['grok-xai'],
     testModel: async ({ group, model, effort }) => ({
       passed: true,
       group,
@@ -77,16 +79,36 @@ function createFakeClientApi(initialGroups?: Partial<Record<GroupId, GroupStateV
         return usageCache.get(gateway)!
       }
       usageCalls += 1
-      const snap: UsageSnapshot = {
-        status: 'ok',
-        gateway,
-        group: opts?.group ?? (gateway === 'starapi' ? 'claude' : 'rc-claude'),
-        updatedAt: '2026-12-08T00:00:00Z',
-        balance: gateway === 'starapi' ? 12.35 : 88.5,
-        unit: 'USD',
-        todayRequests: 9,
-        todayTokens: 5400,
-      }
+      const snap: UsageSnapshot =
+        gateway === 'xai'
+          ? {
+              status: 'ok',
+              gateway: 'xai',
+              group: 'grok-xai',
+              updatedAt: '2026-12-08T00:00:00Z',
+              balance: 15,
+              unit: 'USD',
+              todayRequests: null,
+              todayTokens: null,
+              subscription: {
+                plan: 'SuperGrok Plus',
+                percent: 24,
+                period: 'weekly',
+                resetAt: '2026-12-14T00:00:00Z',
+                products: [{ product: 'chat', percent: 24 }],
+                prepaidBalance: 15,
+              },
+            }
+          : {
+              status: 'ok',
+              gateway,
+              group: opts?.group ?? (gateway === 'starapi' ? 'claude' : 'rc-claude'),
+              updatedAt: '2026-12-08T00:00:00Z',
+              balance: gateway === 'starapi' ? 12.35 : 88.5,
+              unit: 'USD',
+              todayRequests: 9,
+              todayTokens: 5400,
+            }
       usageCache.set(gateway, snap)
       const set = usageListeners.get(gateway)
       if (set) for (const fn of set) fn(snap)

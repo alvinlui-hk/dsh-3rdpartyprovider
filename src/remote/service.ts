@@ -151,4 +151,12 @@ export class StarapiRemoteService extends TypertRemoteService {
     const parsed = parseTestModelRequest(request)
     return this._controller.testModel(parsed)
   }
+
+  async startGrokSignIn(): Promise<GroupStateView> {
+    return this._controller.startGrokSignIn()
+  }
+
+  async cancelGrokSignIn(): Promise<GroupStateView> {
+    return this._controller.cancelGrokSignIn()
+  }
 }
