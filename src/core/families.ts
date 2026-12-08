@@ -529,6 +529,12 @@ export function buildProviderProfile(
   // Built-in `llm-pi-ai` OAuth catalog provider (`xai`): omit `apiKeyEnv`, `api`, and `baseURL`
   // so `dsh-llm-pi-ai` injects the refreshed `llm-pi-ai/xai` OAuth bearer token natively.
   if (family.authKind === 'oauth') {
+    // Strip stale API-key transport fields (e.g. left by an older standalone plugin or a hand edit);
+    // otherwise `llm-pi-ai` may route with a static key instead of OAuth, and the sync loop would
+    // see `baseURL !== managedBaseUrl()` (undefined) and rewrite the route on every pass.
+    delete kept.apiKeyEnv
+    delete kept.api
+    delete kept.baseURL
     return {
       ...kept,
       displayName: typeof kept.displayName === 'string' && kept.displayName.length > 0 ? kept.displayName : family.displayName,

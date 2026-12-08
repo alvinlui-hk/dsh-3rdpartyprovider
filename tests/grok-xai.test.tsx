@@ -236,6 +236,10 @@ describe('ThirdPartyController Grok OAuth sign-in, live hiddenModels sync, and s
             xai: {
               displayName: 'Custom Grok Name',
               headers: { 'X-Custom': 'keep-me' },
+              // Stale API-key transport fields (older standalone plugin / hand edit) — must be stripped on write
+              apiKeyEnv: 'XAI_API_KEY',
+              api: 'openai-responses',
+              baseURL: 'https://api.x.ai/v1',
             },
           } as Record<string, StoredProviderProfile>,
         },
@@ -416,6 +420,11 @@ describe('ThirdPartyController Grok OAuth sign-in, live hiddenModels sync, and s
     expect(writtenProfile.apiKeyEnv).toBeUndefined()
     expect(writtenProfile.baseURL).toBeUndefined()
     expect((writtenProfile.models?.[0] as Record<string, unknown>).pricing).toBeUndefined()
+
+    // A second pass with no visibility change must be a no-op (stale transport fields no longer cause a perpetual diff)
+    const idle = await controller.syncVisibility()
+    expect(idle.groups['grok-xai'].lastSync?.outcome).toBe('unchanged')
+    expect(piAiEntry.options.config.providers.xai?.baseURL).toBeUndefined()
 
     // 3. Hide one Grok model via syncVisibility -> route shrinks to 1 model, catalog retains both + pricing
     hiddenModels.push('xai/grok-4.20-0309-reasoning')
