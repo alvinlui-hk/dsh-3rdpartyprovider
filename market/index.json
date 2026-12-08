@@ -19,7 +19,7 @@
         "en": "Configure StarAPI Claude, StarAPI Codex, RC Claude, and RC Codex relay providers in DSH, with account-specific model discovery and per-model reasoning settings.",
         "zh": "喺 DSH 設定 StarAPI Claude、StarAPI Codex、RC Claude 同 RC Codex 中轉供應商，並按帳戶偵測模型及各模型推理設定。"
       },
-      "icon": "https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/v1.3.3/icon.svg",
+      "icon": "https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/v2.0.0/icon.svg",
       "author": "Alvin Lui",
       "homepage": "https://github.com/alvinlui-hk/dsh-3rdpartyprovider",
       "repository": {
@@ -36,6 +36,16 @@
         ]
       },
       "versions": [
+        {
+          "version": "2.0.0",
+          "publishTimestamp": 1796714176,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+          }
+        },
         {
           "version": "1.3.3",
           "publishTimestamp": 1796197067,
