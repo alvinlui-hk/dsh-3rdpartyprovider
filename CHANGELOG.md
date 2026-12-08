@@ -2,7 +2,7 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
-## 2.1.0 — unreleased
+## 2.1.0 — 2026-12-09
 
 Integrates **Grok (xAI SuperGrok / X Premium subscription)** into **3rdPartyProvider** (adapted from
 `TuDouPn/dsh-grok-xai`, MIT License), adding live `hiddenModels` visibility toggles, QuickTest support,
