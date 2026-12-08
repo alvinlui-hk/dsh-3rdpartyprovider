@@ -1,0 +1,491 @@
+/**
+ * Relay group definitions, measured model fallbacks, availability/effort classifiers,
+ * model-entry builders, and broken-profile repair detectors.
+ */
+import type { GatewayId, GroupId, ProviderId } from '../shared/rpc-contract.js'
+import type { ThirdPartyHostConfig } from '../settings.js'
+import { normalizeBaseURL } from './errors.js'
+
+export const OUTPUT_CAPS = [128_000, 64_000, 32_000] as const
+export const FALLBACK_OUTPUT_CAP = 64_000
+export const CODEX_FALLBACK_CONTEXT = 272_000
+
+export interface KnownClaudeSpec {
+  readonly off: boolean
+  readonly xhigh: boolean
+  readonly maxTokens: number
+}
+
+export interface KnownCodexSpec {
+  readonly xhigh: boolean
+  readonly max: boolean
+  readonly maxTokens: number
+  readonly contextWindow: number
+}
+
+export interface KnownRcCodexSpec extends KnownCodexSpec {
+  readonly off: boolean
+}
+
+export const KNOWN_CLAUDE: Readonly<Record<string, KnownClaudeSpec>> = {
+  'claude-opus-4-6': { off: true, xhigh: false, maxTokens: 128_000 },
+  'claude-sonnet-4-6': { off: true, xhigh: false, maxTokens: 128_000 },
+  'claude-opus-4-7': { off: true, xhigh: true, maxTokens: 128_000 },
+  'claude-opus-4-8': { off: true, xhigh: true, maxTokens: 128_000 },
+  'claude-opus-5': { off: true, xhigh: true, maxTokens: 128_000 },
+  // Live 2026-12-08: StarAPI answers `thinking.type=disabled` with a generic 400 for this model.
+  'claude-sonnet-5': { off: false, xhigh: true, maxTokens: 128_000 },
+  'claude-opus-5-5': { off: false, xhigh: true, maxTokens: 128_000 },
+  'claude-sonnet-5-5': { off: false, xhigh: true, maxTokens: FALLBACK_OUTPUT_CAP },
+  'claude-haiku-5-5': { off: false, xhigh: true, maxTokens: FALLBACK_OUTPUT_CAP },
+  'claude-fable-5': { off: false, xhigh: true, maxTokens: 128_000 },
+  'claude-fable-5-1': { off: false, xhigh: true, maxTokens: 128_000 },
+  'claude-fable-5-2': { off: false, xhigh: true, maxTokens: 128_000 },
+}
+
+export const KNOWN_CODEX: Readonly<Record<string, KnownCodexSpec>> = {
+  'gpt-5.6-sol': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6-astra': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6-sol': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.1-sol': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.1-terra': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.2-astra': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.2-sol': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+}
+
+/**
+ * RC Codex reference table. `off` is ONLY used to flag stale hand-made/legacy profiles for repair;
+ * a fresh connect offers "off" solely when the live probe sees `none` echoed back.
+ * Live 2026-12-08: gpt-6-sol / gpt-6.2-sol / gpt-6.2-astra now echo `medium` for `none` (fake off).
+ */
+export const KNOWN_RC_CODEX: Readonly<Record<string, KnownRcCodexSpec>> = {
+  'gpt-5.6-sol': { off: true, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6-sol': { off: false, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.2-sol': { off: false, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.2-astra': { off: false, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.1-terra': { off: true, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.1-sol': { off: false, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6-astra': { off: false, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+}
+
+/** Listed by Codex endpoints but not chat models. */
+export const NON_CHAT_MODEL = /image|dall-e|tts|whisper|transcri|embedding|moderation|realtime|audio|sora/i
+
+/** RC Codex lists Codex's own review helper beside chat models; it is a tool model, not a chat route. */
+export const RC_CODEX_TOOL_MODEL = /^codex-auto-review/i
+
+export interface RelayHttpResult {
+  status: number
+  json?: Record<string, unknown>
+  errorType?: string
+  message: string
+}
+
+export type AvailabilityResult =
+  | { state: 'ok'; off?: boolean }
+  | { state: 'auth' }
+  | { state: 'missing' }
+  | { state: 'unknown'; reason: string }
+
+function baseAvailability(result: RelayHttpResult): AvailabilityResult {
+  if (result.status === 200) return { state: 'ok' }
+  if (result.status === 401) return { state: 'auth' }
+  if (result.status === 404 && result.errorType === 'model_not_found') return { state: 'missing' }
+  return { state: 'unknown', reason: result.status === 0 ? (result.errorType ?? 'network') : `HTTP ${result.status}` }
+}
+
+/** Read one StarAPI Claude availability probe (`thinking.type=disabled`, tiny output). */
+export function classifyClaudeAvailability(result: RelayHttpResult): AvailabilityResult {
+  if (result.status === 200) return { state: 'ok', off: true }
+  if (result.status === 400 && /adaptive thinking/i.test(result.message ?? '')) return { state: 'ok', off: false }
+  // Only an explicit model_not_found is absence. A plain 404 is an outage, as on Codex.
+  if (result.errorType === 'model_not_found' || (result.status === 404 && /model[_ ]not[_ ]found/i.test(result.message ?? ''))) {
+    return { state: 'missing' }
+  }
+  if (result.status === 404) return { state: 'unknown', reason: 'HTTP 404' }
+  return baseAvailability(result)
+}
+
+/** Read one StarAPI Codex availability probe. A plain 404 is an outage, not absence. */
+export function classifyCodexAvailability(result: RelayHttpResult): AvailabilityResult {
+  return baseAvailability(result)
+}
+
+/** Read one RC (api.site) availability probe: 404 is absent, 503 is outage. */
+export function classifyRcAvailability(result: RelayHttpResult): AvailabilityResult {
+  if (result.status === 200) return { state: 'ok' }
+  if (result.status === 401) return { state: 'auth' }
+  if (result.status === 404) return { state: 'missing' }
+  return { state: 'unknown', reason: result.status === 0 ? (result.errorType ?? 'network') : `HTTP ${result.status}` }
+}
+
+/**
+ * Whether a Responses probe of one effort proves support, refusal, or nothing.
+ * When the gateway echoes the effort it actually ran, a different echo is a refusal.
+ */
+export function classifyEffort(result: RelayHttpResult, requested?: string): boolean | undefined {
+  if (result.status === 200) {
+    const reasoning = result.json?.reasoning
+    const echoed = reasoning && typeof reasoning === 'object' ? (reasoning as { effort?: unknown }).effort : undefined
+    if (requested !== undefined && typeof echoed === 'string' && echoed !== requested) return false
+    return true
+  }
+  if (result.status === 400) return false
+  return undefined
+}
+
+/** Whether `effort: "none"` genuinely switches thinking off (echoed `none`). */
+export function classifyOff(result: RelayHttpResult): boolean | undefined {
+  if (result.status === 200) {
+    const reasoning = result.json?.reasoning
+    const echoed = reasoning && typeof reasoning === 'object' ? (reasoning as { effort?: unknown }).effort : undefined
+    return echoed === 'none'
+  }
+  if (result.status === 400) return false
+  return undefined
+}
+
+export type ReasoningEffortsMap = Record<string, string | null>
+
+export interface BuiltModelEntry {
+  id: string
+  name: string
+  input: ['text', 'image']
+  contextWindow: number
+  maxTokens: number
+  reasoningEfforts: ReasoningEffortsMap
+}
+
+export interface ModelProbeOutcome {
+  id: string
+  state: 'ok' | 'auth' | 'missing' | 'unknown'
+  verified?: boolean
+  reason?: string
+  off?: boolean
+  xhigh?: boolean
+  max?: boolean
+  cap?: number
+}
+
+export function claudeEfforts(id: string, off: boolean): ReasoningEffortsMap {
+  const known = KNOWN_CLAUDE[id]
+  return {
+    ...(off ? { off: null } : {}),
+    low: 'low',
+    medium: 'medium',
+    high: 'high',
+    ...(known?.xhigh ? { xhigh: 'xhigh' } : {}),
+    max: 'max',
+  }
+}
+
+export function codexEfforts(xhigh: boolean, max: boolean, off = false): ReasoningEffortsMap {
+  return {
+    ...(off ? { off: 'none' } : {}),
+    low: 'low',
+    medium: 'medium',
+    high: 'high',
+    ...(xhigh ? { xhigh: 'xhigh' } : {}),
+    ...(max ? { max: 'max' } : {}),
+  }
+}
+
+/** Context window from pi-ai's Anthropic catalog: 4.5 generation is 200K, newer models 1M. */
+export function claudeContextWindow(id: string): number {
+  return /(?:opus|sonnet|haiku)-4[.-]5/.test(id) ? 200_000 : 1_000_000
+}
+
+export function buildClaudeEntry(probe: ModelProbeOutcome): BuiltModelEntry {
+  const known = KNOWN_CLAUDE[probe.id]
+  return {
+    id: probe.id,
+    name: probe.id,
+    input: ['text', 'image'],
+    contextWindow: claudeContextWindow(probe.id),
+    maxTokens: probe.cap ?? known?.maxTokens ?? FALLBACK_OUTPUT_CAP,
+    // "Off" is offered only when the live probe proved `thinking.type=disabled` works; an
+    // unconfirmed probe must never invent it (the relay would reject the request with HTTP 400).
+    reasoningEfforts: claudeEfforts(probe.id, probe.off === true),
+  }
+}
+
+export function buildCodexEntry(probe: ModelProbeOutcome): BuiltModelEntry {
+  const known = KNOWN_CODEX[probe.id]
+  return {
+    id: probe.id,
+    name: probe.id,
+    input: ['text', 'image'],
+    contextWindow: known?.contextWindow ?? CODEX_FALLBACK_CONTEXT,
+    maxTokens: probe.cap ?? known?.maxTokens ?? FALLBACK_OUTPUT_CAP,
+    reasoningEfforts: codexEfforts(
+      probe.xhigh ?? known?.xhigh ?? false,
+      probe.max ?? known?.max ?? false,
+    ),
+  }
+}
+
+export function buildRcEntry(probe: ModelProbeOutcome): BuiltModelEntry {
+  return {
+    id: probe.id,
+    name: probe.id,
+    input: ['text', 'image'],
+    contextWindow: claudeContextWindow(probe.id),
+    maxTokens: probe.cap ?? 128_000,
+    // An unconfirmed probe must not invent xhigh/max. low/medium/high remain the measured RC baseline.
+    reasoningEfforts: codexEfforts(probe.xhigh === true, probe.max === true),
+  }
+}
+
+export function buildRcCodexEntry(probe: ModelProbeOutcome): BuiltModelEntry {
+  const known = KNOWN_RC_CODEX[probe.id] ?? KNOWN_CODEX[probe.id]
+  return {
+    id: probe.id,
+    name: probe.id,
+    input: ['text', 'image'],
+    contextWindow: known?.contextWindow ?? CODEX_FALLBACK_CONTEXT,
+    maxTokens: probe.cap ?? known?.maxTokens ?? FALLBACK_OUTPUT_CAP,
+    reasoningEfforts: codexEfforts(
+      probe.xhigh ?? known?.xhigh ?? false,
+      probe.max ?? known?.max ?? false,
+      // Only a probe that saw `none` echoed back proves a real off switch; unconfirmed => no "off".
+      probe.off === true,
+    ),
+  }
+}
+
+export interface StoredModelLike {
+  id?: string
+  name?: string
+  input?: readonly string[]
+  contextWindow?: number
+  maxTokens?: number
+  reasoningEfforts?: Record<string, string | null> | false | null
+  compat?: Record<string, unknown>
+}
+
+export interface StoredProviderProfile {
+  displayName?: string
+  apiKeyEnv?: string
+  api?: string
+  baseURL?: string
+  reasoning?: string
+  compat?: Record<string, unknown>
+  models?: StoredModelLike[]
+  modelOverrides?: Record<string, unknown>
+  headers?: Record<string, string>
+  [key: string]: unknown
+}
+
+function readEfforts(model: StoredModelLike | undefined): Record<string, string | null> | undefined {
+  if (!model || model.reasoningEfforts === null || model.reasoningEfforts === false) return undefined
+  return typeof model.reasoningEfforts === 'object' ? model.reasoningEfforts : undefined
+}
+
+export function claudeRepairReasons(profile: StoredProviderProfile): string[] {
+  const reasons: string[] = []
+  if (profile.api !== 'anthropic-messages') reasons.push('protocol')
+  else if (profile.compat?.forceAdaptiveThinking !== true) reasons.push('adaptive')
+  const models = Array.isArray(profile.models) ? profile.models : []
+  if (
+    models.some((model) => {
+      const expected = claudeContextWindow(String(model?.id ?? ''))
+      const actual = typeof model?.contextWindow === 'number' ? model.contextWindow : 1_000_000
+      return actual !== expected
+    })
+  ) {
+    reasons.push('context')
+  }
+  return reasons
+}
+
+export function codexRepairReasons(profile: StoredProviderProfile): string[] {
+  const reasons: string[] = []
+  const models = Array.isArray(profile.models) ? profile.models : []
+  if (profile.api !== 'openai-responses') reasons.push('protocol')
+  if (
+    models.some((model) => {
+      const levels = readEfforts(model)
+      return levels !== undefined && (Object.hasOwn(levels, 'off') || Object.hasOwn(levels, 'minimal'))
+    })
+  ) {
+    reasons.push('off-ignored')
+  }
+  if (models.some((model) => NON_CHAT_MODEL.test(String(model?.id ?? '')))) reasons.push('non-chat')
+  if (models.some((model) => !NON_CHAT_MODEL.test(String(model?.id ?? '')) && readEfforts(model) === undefined)) {
+    reasons.push('no-levels')
+  }
+  if (models.some((model) => !NON_CHAT_MODEL.test(String(model?.id ?? '')) && typeof model?.contextWindow !== 'number')) {
+    reasons.push('context')
+  }
+  return reasons
+}
+
+export function rcRepairReasons(profile: StoredProviderProfile): string[] {
+  const reasons: string[] = []
+  const models = Array.isArray(profile.models) ? profile.models : []
+  if (profile.api !== 'openai-responses') reasons.push('protocol')
+  if (
+    models.some((model) => {
+      const levels = readEfforts(model)
+      return levels !== undefined && (Object.hasOwn(levels, 'off') || Object.hasOwn(levels, 'minimal'))
+    })
+  ) {
+    reasons.push('off-ignored')
+  }
+  if (models.some((model) => readEfforts(model) === undefined)) reasons.push('no-levels')
+  if (models.some((model) => typeof model?.contextWindow !== 'number')) reasons.push('context')
+  return reasons
+}
+
+export function rcCodexRepairReasons(profile: StoredProviderProfile): string[] {
+  const reasons: string[] = []
+  const models = Array.isArray(profile.models) ? profile.models : []
+  const chat = models.filter((model) => !NON_CHAT_MODEL.test(String(model?.id ?? '')))
+  if (profile.api !== 'openai-responses') reasons.push('protocol')
+  const badOff = (model: StoredModelLike): boolean => {
+    const levels = readEfforts(model)
+    if (levels === undefined) return false
+    if (Object.hasOwn(levels, 'minimal')) return true
+    if (!Object.hasOwn(levels, 'off')) return false
+    const id = String(model.id ?? '')
+    return levels.off !== 'none' || KNOWN_RC_CODEX[id]?.off === false
+  }
+  if (models.some(badOff)) reasons.push('off-fake')
+  if (models.some((model) => NON_CHAT_MODEL.test(String(model?.id ?? '')))) reasons.push('non-chat')
+  if (chat.some((model) => readEfforts(model) === undefined)) reasons.push('no-levels')
+  if (chat.some((model) => typeof model?.contextWindow !== 'number')) reasons.push('context')
+  return reasons
+}
+
+export interface FamilyDefinition {
+  readonly id: GroupId
+  readonly providerId: ProviderId
+  readonly keyRef: string
+  readonly displayName: string
+  readonly api: 'anthropic-messages' | 'openai-responses'
+  readonly gateway: GatewayId
+  readonly defaultRoot: string
+  readonly baseFor: (root: string) => string
+  readonly compat: Record<string, unknown> | undefined
+  readonly defaultLevels: readonly string[]
+  readonly isModel: (id: string) => boolean
+  readonly isListedNonChat: (id: string) => boolean
+  readonly probeKind: 'claude' | 'codex' | 'rc-claude' | 'rc-codex'
+  readonly entry: (probe: ModelProbeOutcome) => BuiltModelEntry
+  readonly repairReasons: (profile: StoredProviderProfile) => string[]
+}
+
+export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
+  claude: {
+    id: 'claude',
+    providerId: 'starapi-claude',
+    keyRef: 'STARAPI_CLAUDE_API_KEY',
+    displayName: 'StarAPI Claude',
+    api: 'anthropic-messages',
+    gateway: 'starapi',
+    defaultRoot: 'https://www.starapi.io',
+    baseFor: (root) => root,
+    compat: {
+      forceAdaptiveThinking: true,
+      allowEmptySignature: true,
+      supportsTemperature: false,
+    },
+    defaultLevels: ['low', 'medium', 'high', 'max'],
+    isModel: (id) => id.startsWith('claude-'),
+    isListedNonChat: () => false,
+    probeKind: 'claude',
+    entry: buildClaudeEntry,
+    repairReasons: claudeRepairReasons,
+  },
+  codex: {
+    id: 'codex',
+    providerId: 'starapi-codex',
+    keyRef: 'STARAPI_CODEX_API_KEY',
+    displayName: 'StarAPI Codex',
+    api: 'openai-responses',
+    gateway: 'starapi',
+    defaultRoot: 'https://www.starapi.io',
+    baseFor: (root) => `${root}/v1`,
+    compat: undefined,
+    defaultLevels: ['low', 'medium', 'high'],
+    isModel: (id) => /^(gpt-|o\d|codex)/i.test(id) && !NON_CHAT_MODEL.test(id),
+    isListedNonChat: (id) => /^(gpt-|o\d|codex|dall-e|sora)/i.test(id) && NON_CHAT_MODEL.test(id),
+    probeKind: 'codex',
+    entry: buildCodexEntry,
+    repairReasons: codexRepairReasons,
+  },
+  'rc-claude': {
+    id: 'rc-claude',
+    providerId: 'rc-claude',
+    keyRef: 'RC_CLAUDE_API_KEY',
+    displayName: 'RC Claude',
+    api: 'openai-responses',
+    gateway: 'rc',
+    defaultRoot: 'https://api.site',
+    baseFor: (root) => `${root}/v1`,
+    compat: undefined,
+    defaultLevels: ['low', 'medium', 'high'],
+    isModel: (id) => id.startsWith('claude-'),
+    isListedNonChat: () => false,
+    probeKind: 'rc-claude',
+    entry: buildRcEntry,
+    repairReasons: rcRepairReasons,
+  },
+  'rc-codex': {
+    id: 'rc-codex',
+    providerId: 'rc-codex',
+    keyRef: 'RC_CODEX_API_KEY',
+    displayName: 'RC Codex',
+    api: 'openai-responses',
+    gateway: 'rc',
+    defaultRoot: 'https://api.site',
+    baseFor: (root) => `${root}/v1`,
+    compat: undefined,
+    defaultLevels: ['low', 'medium', 'high'],
+    isModel: (id) => /^(gpt-|o\d|codex)/i.test(id) && !NON_CHAT_MODEL.test(id) && !RC_CODEX_TOOL_MODEL.test(id),
+    isListedNonChat: (id) =>
+      /^(gpt-|o\d|codex|dall-e|sora)/i.test(id) && (NON_CHAT_MODEL.test(id) || RC_CODEX_TOOL_MODEL.test(id)),
+    probeKind: 'rc-codex',
+    entry: buildRcCodexEntry,
+    repairReasons: rcCodexRepairReasons,
+  },
+}
+
+/**
+ * Build a complete `llm-pi-ai` provider profile, preserving user-configured fields
+ * (`headers`, `retryPolicy`, custom `displayName`, etc.) while enforcing required
+ * protocol, baseURL, compat, and model entries.
+ */
+export function buildProviderProfile(
+  family: FamilyDefinition,
+  existing: StoredProviderProfile | undefined,
+  root: string,
+  models: readonly StoredModelLike[],
+): StoredProviderProfile {
+  const kept: StoredProviderProfile = existing !== null && typeof existing === 'object' ? { ...existing } : {}
+  delete kept.modelOverrides
+  const keptCompat =
+    kept.api === family.api && kept.compat !== null && typeof kept.compat === 'object' ? kept.compat : {}
+  delete kept.compat
+  const compat = { ...keptCompat, ...(family.compat ?? {}) }
+  return {
+    ...kept,
+    displayName: typeof kept.displayName === 'string' && kept.displayName.length > 0 ? kept.displayName : family.displayName,
+    apiKeyEnv: family.keyRef,
+    api: family.api,
+    baseURL: family.baseFor(root),
+    reasoning: typeof kept.reasoning === 'string' && family.defaultLevels.includes(kept.reasoning) ? kept.reasoning : 'high',
+    ...(Object.keys(compat).length > 0 ? { compat } : {}),
+    models: [...models],
+  }
+}
+
+/** Resolve effective relay root URL for one family from live plugin config. */
+export function rootFor(family: FamilyDefinition, config?: ThirdPartyHostConfig): string {
+  const override = config?.roots?.[family.id]
+  if (typeof override === 'string' && override.trim().length > 0) return normalizeBaseURL(override)
+  if (family.gateway === 'starapi' && typeof config?.baseURL === 'string' && config.baseURL.trim().length > 0) {
+    return normalizeBaseURL(config.baseURL)
+  }
+  return normalizeBaseURL(family.defaultRoot)
+}

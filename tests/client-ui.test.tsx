@@ -1,0 +1,346 @@
+/**
+ * React component tests for `ThirdPartySettingsCard` (3 tabs, model toggles, advanced settings)
+ * and `ThirdPartyUsagePill` (route filtering, wallet sharing, disable toggle).
+ */
+import React from 'react'
+import TestRenderer, { act } from 'react-test-renderer'
+import { describe, expect, it } from 'vitest'
+import { GROUP_IDS, GROUP_META, modelHideKey } from '../src/shared/rpc-contract.js'
+import type {
+  AllStatesResult,
+  GatewayId,
+  GroupId,
+  GroupStateView,
+  UsageSnapshot,
+} from '../src/shared/rpc-contract.js'
+import type { PillConfigSnapshot, StarapiClientApi } from '../src/client/remote.js'
+import { ThirdPartySettingsCard } from '../src/client/settings/SettingsCard.js'
+import { ThirdPartyUsagePill } from '../src/client/usage-pill.js'
+
+function makeEmptyGroup(id: GroupId): GroupStateView {
+  const meta = GROUP_META[id]
+  return {
+    group: id,
+    providerId: meta.providerId,
+    gateway: meta.gateway,
+    baseURL: id === 'claude' ? meta.defaultRoot : `${meta.defaultRoot}/v1`,
+    keySet: false,
+    configured: false,
+    allHidden: false,
+    needsRepair: false,
+    repairReasons: [],
+    routeReady: false,
+    canEdit: true,
+    models: [],
+    job: { running: false, phase: 'idle', done: 0, total: 0, error: null, detail: null, finishedAt: null },
+    report: null,
+  }
+}
+
+function createFakeClientApi(initialGroups?: Partial<Record<GroupId, GroupStateView>>) {
+  const groups = Object.fromEntries(
+    GROUP_IDS.map((id) => [id, initialGroups?.[id] ?? makeEmptyGroup(id)]),
+  ) as Record<GroupId, GroupStateView>
+
+  let pillCfg: PillConfigSnapshot = { enabled: true, pollMinutes: 5 }
+  const pillListeners = new Set<(c: PillConfigSnapshot) => void>()
+  const stateListeners = new Set<() => void>()
+  const usageCache = new Map<GatewayId, UsageSnapshot>()
+  const usageListeners = new Map<GatewayId, Set<(s: UsageSnapshot | null) => void>>()
+  let usageCalls = 0
+
+  const api: StarapiClientApi = {
+    getAllStates: async (): Promise<AllStatesResult> => ({
+      groups: { ...groups },
+      hiddenModels: [],
+      usagePillEnabled: pillCfg.enabled,
+      usagePollMinutes: pillCfg.pollMinutes,
+    }),
+    getGroupState: async (group) => groups[group],
+    startConnect: async (group) => groups[group],
+    removeGroup: async (group) => groups[group],
+    testModel: async ({ group, model, effort }) => ({
+      passed: true,
+      group,
+      providerId: GROUP_META[group].providerId,
+      model,
+      effort: effort ?? 'high',
+      text: 'pong',
+      thought: true,
+      ms: 42,
+      failure: null,
+    }),
+    readGatewayUsage: async (gateway, opts) => {
+      if (!opts?.force && usageCache.has(gateway)) {
+        return usageCache.get(gateway)!
+      }
+      usageCalls += 1
+      const snap: UsageSnapshot = {
+        status: 'ok',
+        gateway,
+        group: opts?.group ?? (gateway === 'starapi' ? 'claude' : 'rc-claude'),
+        updatedAt: '2026-12-08T00:00:00Z',
+        balance: gateway === 'starapi' ? 12.35 : 88.5,
+        unit: 'USD',
+        todayRequests: 9,
+        todayTokens: 5400,
+      }
+      usageCache.set(gateway, snap)
+      const set = usageListeners.get(gateway)
+      if (set) for (const fn of set) fn(snap)
+      return snap
+    },
+    getCachedGatewayUsage: (gw) => usageCache.get(gw) ?? null,
+    subscribeGatewayUsage: (gw, fn) => {
+      let set = usageListeners.get(gw)
+      if (!set) {
+        set = new Set()
+        usageListeners.set(gw, set)
+      }
+      set.add(fn)
+      return () => set?.delete(fn)
+    },
+    getPillConfig: () => pillCfg,
+    setPillConfig: (next) => {
+      pillCfg = next
+      for (const fn of pillListeners) fn(pillCfg)
+    },
+    subscribePillConfig: (fn) => {
+      pillListeners.add(fn)
+      return () => pillListeners.delete(fn)
+    },
+    notifyStatesChanged: () => {
+      for (const fn of stateListeners) fn()
+    },
+    subscribeStatesChanged: (fn) => {
+      stateListeners.add(fn)
+      return () => stateListeners.delete(fn)
+    },
+  }
+
+  return { api, getUsageCalls: () => usageCalls }
+}
+
+describe('Web Client TSX components', () => {
+  it('renders ThirdPartySettingsCard with 3 tabs and flushes hiddenModels toggles through remote.settings.mutate', async () => {
+    const claudeGroup: GroupStateView = {
+      ...makeEmptyGroup('claude'),
+      configured: true,
+      keySet: true,
+      routeReady: true,
+      models: [
+        {
+          id: 'claude-opus-5-5',
+          hideKey: modelHideKey('starapi-claude', 'claude-opus-5-5'),
+          providerId: 'starapi-claude',
+          group: 'claude',
+          efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+          maxTokens: 128_000,
+          contextWindow: 1_000_000,
+          hidden: false,
+          verified: true,
+        },
+      ],
+    }
+
+    const { api } = createFakeClientApi({ claude: claudeGroup })
+    const mutations: Array<{ ns: string; ops: unknown[]; rev: number }> = []
+    let currentHidden: string[] = []
+    let revision = 1
+
+    const remote = {
+      settings: {
+        describe: async () => ({
+          ok: true,
+          value: {
+            writable: true,
+            namespaces: [
+              {
+                ns: 'include:starapi',
+                revision,
+                value: { hiddenModels: currentHidden, usagePillEnabled: true, usagePollMinutes: 5 },
+              },
+            ],
+          },
+        }),
+        mutate: async (ns: string, ops: Array<{ op: 'set'; path: string[]; value: unknown }>, rev: number) => {
+          mutations.push({ ns, ops, rev })
+          revision += 1
+          const hiddenOp = ops.find((o) => o.path[0] === 'hiddenModels')
+          if (hiddenOp && Array.isArray(hiddenOp.value)) {
+            currentHidden = hiddenOp.value as string[]
+          }
+          return { ok: true, value: {} }
+        },
+      },
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<ThirdPartySettingsCard remote={remote} api={api} />)
+    })
+
+    const text = JSON.stringify(renderer.toJSON())
+    expect(text).toContain('供應商與 Key')
+    expect(text).toContain('模型')
+    expect(text).toContain('連接與高級')
+    expect(text).toContain('StarAPI Claude')
+
+    // Switch to Models tab and toggle `claude-opus-5-5`
+    const tabs = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
+    expect(tabs.length).toBe(3)
+    await act(async () => {
+      tabs[1]!.props.onClick()
+    })
+
+    const switches = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'switch')
+    expect(switches.length).toBeGreaterThanOrEqual(1)
+    await act(async () => {
+      switches[0]!.props.onClick()
+    })
+
+    expect(mutations.length).toBe(1)
+    expect(mutations[0]?.ns).toBe('include:starapi')
+    expect(currentHidden).toEqual(['starapi-claude/claude-opus-5-5'])
+
+    // Switch to Advanced tab, edit custom root URL, and save via DirtyBar
+    await act(async () => {
+      tabs[2]!.props.onClick()
+    })
+
+    const claudeRootInput = renderer.root.find((node) => node.type === 'input' && node.props.id === 'starapi-root-claude')
+    await act(async () => {
+      claudeRootInput.props.onChange({ target: { value: 'https://starapi-mirror.example' } })
+    })
+
+    const saveBtn = renderer.root.find(
+      (node) =>
+        node.type === 'button'
+        && node.children.some((c) => typeof c === 'string' && c.includes('儲存高級設定')),
+    )
+    await act(async () => {
+      saveBtn.props.onClick()
+    })
+
+    expect(mutations.length).toBe(2)
+    expect(mutations[1]?.ops).toContainEqual({
+      op: 'set',
+      path: ['roots'],
+      value: {
+        claude: 'https://starapi-mirror.example',
+        codex: '',
+        'rc-claude': '',
+        'rc-codex': '',
+      },
+    })
+
+    await act(async () => {
+      renderer.unmount()
+    })
+  })
+
+  it('renders English dictionary when locale service reports en-US and runs QuickTestCard', async () => {
+    const codexGroup: GroupStateView = {
+      ...makeEmptyGroup('codex'),
+      configured: true,
+      keySet: true,
+      routeReady: true,
+      models: [
+        {
+          id: 'gpt-6.1-sol',
+          hideKey: modelHideKey('starapi-codex', 'gpt-6.1-sol'),
+          providerId: 'starapi-codex',
+          group: 'codex',
+          efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+          maxTokens: 128_000,
+          contextWindow: 272_000,
+          hidden: false,
+          verified: true,
+        },
+      ],
+    }
+    const { api } = createFakeClientApi({ codex: codexGroup })
+    const enLocale = {
+      getSnapshot: () => ({ active: 'en-US', revision: 1 }),
+      subscribe: () => () => undefined,
+      register: () => () => undefined,
+      bind: () => (k: string) => k,
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<ThirdPartySettingsCard remote={undefined} api={api} locale={enLocale} />)
+    })
+    const html = JSON.stringify(renderer.toJSON())
+    expect(html).toContain('Providers & Keys')
+    expect(html).toContain('Connection & Advanced')
+
+    // Switch to Models tab and click "Run test"
+    const tabs = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
+    await act(async () => {
+      tabs[1]!.props.onClick()
+    })
+    const runBtn = renderer.root.find(
+      (node) =>
+        node.type === 'button'
+        && node.children.some((c) => typeof c === 'string' && c.includes('Run test')),
+    )
+    await act(async () => {
+      runBtn.props.onClick()
+    })
+    expect(JSON.stringify(renderer.toJSON())).toContain('pong')
+
+    await act(async () => {
+      renderer.unmount()
+    })
+  })
+
+  it('renders ThirdPartyUsagePill only for StarAPI/RC routes, shares wallet cache across sibling groups, and hides when disabled', async () => {
+    const { api, getUsageCalls } = createFakeClientApi()
+    let currentRoute = { provider: 'deepseek', model: 'deepseek-chat' }
+    const storeListeners = new Set<() => void>()
+    const store = {
+      subscribe: (fn: () => void) => {
+        storeListeners.add(fn)
+        return () => storeListeners.delete(fn)
+      },
+      getSnapshot: () => ({ current: currentRoute }),
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<ThirdPartyUsagePill store={store} api={api} />)
+    })
+
+    // Unrelated provider -> null
+    expect(renderer.toJSON()).toBeNull()
+    expect(getUsageCalls()).toBe(0)
+
+    // Switch to `starapi-claude` -> shows `$12.35`
+    await act(async () => {
+      currentRoute = { provider: 'starapi-claude', model: 'claude-opus-5-5' }
+      for (const fn of storeListeners) fn()
+    })
+    expect(JSON.stringify(renderer.toJSON())).toContain('StarAPI')
+    expect(JSON.stringify(renderer.toJSON())).toContain('$12.35')
+    expect(getUsageCalls()).toBe(1)
+
+    // Switch to sibling `starapi-codex` -> reuses cached StarAPI wallet without a second RPC call!
+    await act(async () => {
+      currentRoute = { provider: 'starapi-codex', model: 'gpt-6.1-sol' }
+      for (const fn of storeListeners) fn()
+    })
+    expect(JSON.stringify(renderer.toJSON())).toContain('$12.35')
+    expect(getUsageCalls()).toBe(1)
+
+    // Disable pill via settings -> hides immediately
+    await act(async () => {
+      api.setPillConfig({ enabled: false, pollMinutes: 5 })
+    })
+    expect(renderer.toJSON()).toBeNull()
+
+    await act(async () => {
+      renderer.unmount()
+    })
+  })
+})

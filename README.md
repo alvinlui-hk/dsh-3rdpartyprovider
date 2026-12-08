@@ -1,12 +1,16 @@
 # 3rdPartyProvider for DSH
 
-喺 DeepSeek Harness（DSH）一次過設定四個中轉（relay）供應商：**StarAPI Claude**、**StarAPI Codex（GPT）**、**RC Claude**、**RC Codex（GPT）**（RC 即係 api.site）。裝好之後喺 **設定 → 模型** 每個分組貼一次 API Key，插件會自動偵測你個帳號用得嘅模型，並寫好可以正常使用（包括思考模式）嘅供應商 `starapi-claude`、`starapi-codex`、`rc-claude`、`rc-codex`。
+喺 DeepSeek Harness（DSH）一站式管理四個第三方中轉（relay）供應商：**StarAPI Claude**、**StarAPI Codex（GPT）**、**RC Claude**、**RC Codex（GPT）**（RC 即係 `api.site`）。裝好之後喺 **設定 → 3rdPartyProvider** 貼入對應分組嘅 API Key，插件會自動偵測帳號可用模型與思考級別、支援隨時開關顯示／隱藏模型，並喺對話輸入框旁即時顯示中轉站餘額與今日用量。
 
 非官方插件，同 StarAPI、RightAPI（api.site）、OpenAI、Anthropic、DeepSeek 冇關係。README 下面有作者提供、含推薦碼嘅供應商註冊連結；按供應商計劃條款，使用推薦連結可能令作者獲得推薦獎勵。
 
-> 由 1.3.1 起，插件顯示名改為 **3rdPartyProvider for DSH**（原名 StarAPI / RC providers）。今次只改品牌，唔改供應商功能；目前支援上面四個分組，唔係通用嘅任意供應商設定器。
+> **v2.0 新升級亮點**
 >
-> 為咗直接升級，package 名 `@alvinlui-hk/dsh-starapi`、插件 ID `starapi`、`/api/starapi/` 後台路徑、四個供應商 ID 同憑證 Key 名全部保留。現有設定同已儲存嘅 Key 唔使搬，亦唔使移除舊插件再裝。GitHub repo 已更名為 [`alvinlui-hk/dsh-3rdpartyprovider`](https://github.com/alvinlui-hk/dsh-3rdpartyprovider)；舊網址由 GitHub 轉址，建議新安裝改用新網址。已發布嘅 v1.3.1 tag 保持不變，當中提及 repo 暫時保留原名嘅文字係更名前嘅歷史說明。
+> - **獨立設定頁（`設定 → 3rdPartyProvider`）**：採用 [`dsh-provider-ui`](https://github.com/AlaIchhe/dsh-provider-ui) 統一介面規範，分設 **供應商與 Key**、**模型**、**連接與高級** 三個分頁，自動跟隨 DSH 淺色／深色／第三方主題。
+> - **模型搜尋與顯示／隱藏開關（`hiddenModels`）**：喺「模型」分頁即時搜尋、按供應商分組、逐個開關模型或一鍵全選／全不選，唔使手動刪改設定；內置快速 `pong` 實測調用卡。
+> - **對話輸入框旁「餘額藥丸」**：揀中 `starapi-*` 或 `rc-*` 模型時，輸入框旁自動顯示中轉站餘額，點擊彈出 Popover 睇今日請求數、今日 Token 同共用錢包提示（同中轉站兩組共用緩存零重複請求，亦可喺進階頁關閉）。
+> - **可視化熱更新進階設定 + 強類型 Typert RPC**：直接喺介面改鏡像域名（`roots`）、藥丸刷新間隔與探測逾時，儲存即生效，唔使手改 `cordis.patch.yml` 或重啟 DSH；前後端統一走 `remote.starapi` 強類型 RPC。
+> - **無痛升級**：package 名 `@alvinlui-hk/dsh-starapi`、插件 ID `starapi`、四個供應商 ID（`starapi-claude`、`starapi-codex`、`rc-claude`、`rc-codex`）同本機憑證庫 Key 名全部保留，舊版升級後現有對話同已存 Key 唔使重貼。
 
 ## 供應商註冊邀請連結
 
@@ -23,7 +27,7 @@
 
 **StarAPI Claude 組**：模型列表睇落係 OpenAI 格式，但只接受 **Anthropic Messages + adaptive thinking**。揀 OpenAI Responses，或者揀 Anthropic Messages 但冇開 adaptive 開關，結果都係：攞到模型列表，但一揀思考級別就 HTTP 400：
 
-```
+```text
 claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort
 ```
 
@@ -36,19 +40,18 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 
 **RC Claude 組（api.site）**：用 OpenAI Responses，實測發現：
 
-- `off`/`none` 係**假關**——送 `none` 照樣思考（streaming 實測：`none` 同唔送 reasoning 嘅思考量一樣），所以插件唔提供「關」；
+- `off`/`none` 係**假關**——送 `none` 照樣思考，所以插件唔提供「關」；
 - `low`/`medium`/`high`/`xhigh`/`max` 全部接受，`max` 真係思考多啲；
-- RC Claude 組**唔回報 `reasoning_tokens`、唔 echo effort**，所以插件用 HTTP 狀態（200/400）嚟判斷級別支援；
-- 渠道更新後 `claude-fable-5-2` 可能已經冇咗（404 model not found），`fable-5`/`fable-5-1` 可能暫時 503（上游帳號耗盡）——插件會將 404 嘅略過、503 嘅保留但標「未驗證」；
-- 手動設定嘅 `opus-5-5`/`opus-5`/`sonnet-5-5` 冇寫 `reasoningEfforts`，會被當成非思考模型，但佢哋實際係會思考嘅。
+- RC Claude 組唔回報 `reasoning_tokens`、唔 echo effort，所以插件用 HTTP 狀態（200/400）嚟判斷級別支援；
+- 渠道更新後已下架嘅模型（404）會自動略過，暫時 503（上游帳號耗盡）嘅模型會保留並標「未驗證」；
+- 手動設定冇寫 `reasoningEfforts` 會被當成非思考模型。
 
 **RC Codex 組（api.site）**：用 OpenAI Responses，同 RC Claude 共用一個錢包，實測發現：
 
-- **任何級別名都回 200**：連唔存在嘅級別都照收，然後當 `high` 跑；`codex-auto-review` 收到 `max` 會降做 `xhigh`。所以唔可以靠 HTTP 狀態判斷，插件會核對回傳嘅 `reasoning.effort` 係咪等於請求嗰個；
-- **`none` 有真有假**：`gpt-6-sol`、`gpt-5.6-sol` 送 `none` 會回 `none`、思考 0 token，係真關；`gpt-6.1-sol`、`gpt-6-astra` 送 `none` 會回 `low`，照樣思考，係假關。插件只會喺真關嘅模型提供「關」，並送 `none`；
+- **任何級別名都回 200**：連唔存在嘅級別都照收並當 `high` 跑；部分模型收到 `max` 會降做 `xhigh`。插件會核對回傳嘅 `reasoning.effort` 係咪等於請求嗰個；
+- **`none` 有真有假，而且會變**：`gpt-5.6-sol` 送 `none` 會回 `none`、思考 0 token，係真關；`gpt-6.1-sol`、`gpt-6-astra` 送 `none` 會回 `low`，`gpt-6-sol`、`gpt-6.2-sol`、`gpt-6.2-astra`（2026-12-08 實測）會回 `medium`，全部都係假關。插件**只會喺連接時實測見到 `none` 原樣回傳**先提供「關」，唔會靠內置表估；舊設定如果喺假關模型留低咗「關」，卡片會提示 `off-fake` 並提供一鍵修復；
 - `minimal` 喺幾個模型會回 400 `Upstream request failed`，所以唔提供；
-- `codex-auto-review` 係 Codex 嘅審查工具模型，唔係對話模型，插件會略過；
-- 手動加嘅 `rc-codex` 冇寫 `reasoningEfforts`，DSH 會當佢係非思考模型，冇推理等級揀，亦唔會送 `reasoning`。
+- `codex-auto-review` 係審查工具模型，唔係對話模型，插件會自動略過。
 
 插件會逐個模型實測之後先寫設定：
 
@@ -66,32 +69,51 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 
 ## 安裝
 
-需要 DeepSeek Harness `0.2.2-rc.1` 或以上，同有 Web 介面嘅 profile（Desktop 或 `dsh web`）。插件係 DSH bundle，請用 DSH 插件管理器安裝；單獨執行一般 `npm install` 唔會將插件加入 DSH profile。
+需要 DeepSeek Harness `0.2.2-rc.1` 或以上，同有 Web 介面嘅 profile（Desktop 或 `dsh web`）。插件係 DSH bundle，請用 DSH 插件管理器安裝；單獨喺其他資料夾執行 `npm install` 唔會將插件加入 DSH profile。
 
-### 方法一：喺 DSH 介面安裝（macOS／Windows／Linux）
+> **注意**：v2.0 起改用 TypeScript + `rolldown` 構建，Git 倉庫唔提交 `dist/`，因此**唔支援直接貼 `github:` 或 GitHub source archive 網址安裝 v2.x**；請用下面嘅 **npm 包名** 或 **GitHub Release 附帶嘅 `.tgz` 檔案網址** 安裝。v1.3.x 嘅 tag archive 仍然可以照舊安裝。
 
-1. 開 DSH，去 **插件** 頁面，㩒 **添加插件**。
-2. 喺「包名或地址」貼入 v1.3.3 tag archive：
-   `https://github.com/alvinlui-hk/dsh-3rdpartyprovider/archive/refs/tags/v1.3.3.tar.gz`
-3. 安裝並啟用 `@alvinlui-hk/dsh-starapi`。確認版本係 `1.3.3`，而且只有一個 `include:starapi` entry。
+如果插件已裝舊版，請用 DSH 插件頁原地更新，唔好移除後另裝一份；package 名、插件 ID、供應商 ID 同已存 Key 都刻意保持不變。更新後請完全關閉再開 DSH 一次，等 Host 半邊載入新版本。
 
-如果插件已裝舊版，請用 DSH 插件頁原地更新，唔好移除後另裝一份；package 名、插件 ID、供應商 ID 同已存 Key 都刻意保持不變。
+### 方法一：由 npm 安裝（推薦）
 
-如果你已經用 `npm pack` 打包 v1.3.3，亦可以喺「包名或地址」貼入 `alvinlui-hk-dsh-starapi-1.3.3.tgz` 嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
-
-### 方法二：用 DSH 入面嘅 Agent
-
-要求 Agent 將以上 GitHub tag archive URL 安裝到**目前 profile**並啟用。確認安裝結果係 1.3.3、`application: applied`（或者依介面提示正常重啟），唔好將 URL 貼去一般對話當成安裝完成。
-
-### 方法三：由 npm 安裝（指定版本）
-
-[`@alvinlui-hk/dsh-starapi@1.3.3`](https://www.npmjs.com/package/@alvinlui-hk/dsh-starapi/v/1.3.3) 已公開發佈。喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入：
+喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@1.3.3
+@alvinlui-hk/dsh-starapi@2.0.0
 ```
 
-確認版本後安裝並啟用。要用 Agent，可以叫佢「將 `@alvinlui-hk/dsh-starapi@1.3.3` 由 npm 安裝到目前 DSH profile 並啟用」。如果已經由 GitHub 裝好 v1.3.3，唔使轉來源或再裝一次。
+或者用 CLI：
+
+```bash
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.0.0
+```
+
+安裝後確認版本係 `2.0.0`，而且只有一個 `starapi` entry。
+
+### 方法二：由 GitHub Release `.tgz` 安裝
+
+喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
+
+```text
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.0.0/alvinlui-hk-dsh-starapi-2.0.0.tgz
+```
+
+如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
+
+### 方法三：用 DSH 入面嘅 Agent
+
+要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.0.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.0.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+
+### 方法四：由本地源碼構建安裝
+
+```bash
+git clone https://github.com/alvinlui-hk/dsh-3rdpartyprovider.git
+cd dsh-3rdpartyprovider
+npm ci
+npm run build
+dsh plugin --profile <profile> add file:/path/to/dsh-3rdpartyprovider
+```
 
 ## DSH Discover 市場索引
 
@@ -101,22 +123,23 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/index.json
 ```
 
-喺有啟用 DSH Plugin Market／Discover 嘅 profile，將呢個 URL 加入自訂 index，就可以由索引瀏覽並安裝固定版本。現時 DSH 官方 profile 預設未必有啟用自訂 market bundle 或設定任何 index；加咗呢個檔案唔會自動令插件出現喺所有用戶嘅 Discover。呢份係**社群索引，唔係 DSH 官方目錄收錄或背書**。索引版本以 Git commit 固定喺 v1.3.3 tag 對應嘅 commit，無需 npm package。
+喺有啟用 DSH Plugin Market／Discover 嘅 profile，將呢個 URL 加入自訂 index，就可以由索引瀏覽並安裝固定版本。現時 DSH 官方 profile 預設未必有啟用自訂 market bundle 或設定任何 index；加咗呢個檔案唔會自動令插件出現喺所有用戶嘅 Discover。呢份係**社群索引，唔係 DSH 官方目錄收錄或背書**。
 
-## macOS 驗證紀錄
+- **2.0.0 起**：索引來源係 npm（`"source": { "type": "npm" }`），因為 Git 倉庫唔包含構建好嘅 `dist/`。
+- **1.3.x**：索引版本以 Git commit 固定喺對應 tag 嘅 commit，無需 npm package。
 
-2026-11-25 已喺一部 Apple Silicon Mac 完成 v1.3.1 驗證：DSH `0.2.2-rc.5`，由指定 GitHub tag 首次安裝，插件管理器回報 `application: applied`、`warnings: []`，安裝 package 同 tag 原始碼核對一致。用戶實際確認插件名稱、圖示及設定頁四張供應商卡正常；四組連接／模型偵測完成，預設模型及其他原有供應商設定保留。Node `v26.12.1` 執行指定自動測試，47 通過、0 失敗、0 跳過。
+## 驗證紀錄
 
-限制：該次測試冇按四張卡嘅獨立「測試」掣，因此卡片最終冒煙調用未驗證；context window 等部分值係程式設定或 fallback，唔應視為長上下文實測。完整逐機報告由使用者保留；此處只摘要驗證結果。
+**v2.0.0（Windows，2026-12-08）**：DSH `0.2.2-rc.5`，profile 以 `link:` 指向本 repo。`npm run check`（Host + Client 雙 typecheck、build、vitest）44 個測試全部通過，`dist/client.js` 冇 `node:*` import。實機確認：四組連接／模型偵測完成；喺「模型」分頁隱藏 23 個模型、重啟 DSH 後，對話模型選單只剩低揀選咗嘅模型（四組分別 2／2／4／2 個），profile 由插件自動同步寫入。
+
+**v1.3.1（macOS，2026-11-25，歷史紀錄）**：喺一部 Apple Silicon Mac 完成驗證：DSH `0.2.2-rc.5`，由指定 GitHub tag 首次安裝，插件管理器回報 `application: applied`、`warnings: []`，安裝 package 同 tag 原始碼核對一致。用戶實際確認插件名稱、圖示及設定頁四張供應商卡正常；四組連接／模型偵測完成，預設模型及其他原有供應商設定保留。Node `v26.12.1` 執行指定自動測試，47 通過、0 失敗、0 跳過。限制：該次測試冇按四張卡嘅獨立「測試」掣，卡片最終冒煙調用未驗證；context window 等部分值係程式設定或 fallback，唔應視為長上下文實測。v2.0.0 未喺 macOS 重新驗證。
 
 ## 使用
 
-1. 去 **設定 → 模型**，拉到最底搵 **第三方模型供應商** 區塊，有四張卡：StarAPI Claude、StarAPI Codex、RC Claude、RC Codex。
-2. 每張卡貼對應分組嘅 API Key，㩒 **連接**。插件會驗證 Key、逐個測試模型（大約半分鐘至一分鐘一組），然後寫入設定。
-3. 卡片變成「已連接」之後，可以用 **測試** 掣揀一個模型同思考級別實際調用一次。
-4. 喺對話輸入框嘅模型選單揀對應供應商下面嘅模型，再揀「推理等級」。
-
-如果嗰部機已經有手動加、用唔到嘅 `starapi-claude` / `starapi-codex` / `rc-claude` / `rc-codex`，對應卡片會顯示「需要修復」同具體原因，㩒 **修復** 就會改正；你自己加嘅 `displayName`、`headers` 之類嘅欄位會保留，其他供應商唔會郁。
+1. **供應商與 Key**：去 **設定 → 3rdPartyProvider → 供應商與 Key**，喺對應分組卡片貼上 API Key 並㩒 **連接並偵測**（如之前已存 Key 可直接㩒 **用已儲存嘅 Key 連接**）。插件會驗證 Key、逐個測試模型（大約半分鐘至一分鐘一組），然後寫入設定。如舊有手動設定有誤，卡片會提示原因並提供一鍵 **修復**；你自己加嘅 `displayName`、`headers` 之類嘅欄位會保留，其他供應商唔會郁。
+2. **模型開關與測試**：去 **模型** 分頁，可搜尋模型或點擊開關即時顯示／隱藏模型（`hiddenModels`），並用下方 **快速測試調用** 驗證路線與思考級別。隱藏一組全部模型會暫時移除該組路線，重新開返唔使再偵測。
+3. **對話餘額藥丸**：喺對話輸入框揀選 `StarAPI Claude`、`StarAPI Codex`、`RC Claude` 或 `RC Codex` 下嘅模型，輸入框旁會自動顯示中轉餘額藥丸，點擊可查看今日請求數與 Token 或手動刷新。
+4. **連接與高級**：如需改用鏡像域名（`roots`）、調整探測逾時、或開關餘額藥丸與刷新間隔，喺 **連接與高級** 分頁修改後㩒 **儲存高級設定** 即時生效。
 
 卡片上其他掣：
 
@@ -127,24 +150,24 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 ## 要知道嘅限制
 
 - **偵測會用少量額度。** 每個模型大約 2 至 6 個極短請求。
-- **每個中轉服務嘅兩條 Key 共用一個錢包**：兩張 StarAPI 卡餘額一樣，兩張 RC 卡餘額又一樣；StarAPI 同 RC 嘅錢包係分開嘅。
-- **中轉服務壞咗嘅時候都加得到，但未經實測。** 如果偵測嗰陣某組模型全部回 503，插件會用內置嘅已知設定照加，並喺卡片標明「未驗證」同原因；等服務回復之後㩒「重新偵測模型」。單一次 5xx 或者斷線會重試一次，唔會因為一次抖動就標「未驗證」。「未驗證」標記同「已略過」清單只記喺記憶體，重啟 DSH 之後唔再顯示（設定本身唔受影響）。
-- **中轉服務本身嘅故障插件解決唔到。** `503 All compatible upstream candidates were exhausted` / `All available accounts exhausted` 係上游冇可用帳號，同設定無關；卡片嘅「測試」掣會原文顯示呢類錯誤。
-- **「關思考」只喺真係關到嘅模型先有。** StarAPI Codex 同 RC Claude 會照收 `none` 但照樣思考，所以冇「關」；RC Codex 就逐個模型實測，只喺 `none` 真係停得到思考嘅模型提供。唔揀級別就係模型自己嘅預設（通常係 `medium`）。
-- **RC 嘅 `claude-fable-5-2`**：渠道更新後可能已經冇咗（404），插件會略過佢。如果你嘅 `agent-default-model` 預設係佢，要另外轉去一個用到嘅模型——插件唔會自動改你嘅預設模型設定。
+- **每個中轉服務嘅兩條 Key 共用一個錢包**：StarAPI Claude 同 Codex 共用一個錢包，RC Claude 同 Codex 共用另一個錢包；StarAPI 同 RC 嘅錢包係分開嘅。
 - **Key 要對應分組。** 用錯分組嘅 Key 會被拒絕，因為對方列表冇呢組嘅模型。
-- **上下文唔係中轉實測值。** Claude 用 pi-ai 1.3.0 目錄：4.5 代 200K，其餘 1M。Codex 用 272K；`gpt-6.2` 唔喺目錄入面，所以都係呢個 fallback。
-- **RC 工具 call ID 插件改唔到。** api.site 只接受 1–64 個 `[a-zA-Z0-9_.:-]` 嘅 `call_id`。DSH 0.2.2-rc.5 嘅 Responses compat 冇欄位可以改寫工具 ID。
+- **中轉服務臨時 503 時仍可寫入預設設定**，未實測模型會標明「未驗證」同原因，服務恢復後㩒「重新偵測模型」即可。單一次 5xx 或者斷線會重試一次，唔會因為一次抖動就標「未驗證」。
+- **中轉服務本身嘅故障插件解決唔到。** `503 All compatible upstream candidates were exhausted` / `All available accounts exhausted` 係上游冇可用帳號，同設定無關；「快速測試調用」會原文顯示呢類錯誤。
+- **「關思考」只喺真係關到嘅模型先有。** 唔揀級別就係模型自己嘅預設（通常係 `medium`／`high`）。
+- **插件唔會自動改你嘅預設模型。** 如果你嘅 `agent-default-model` 指向一個已下架或者已隱藏嘅模型，要另外轉去一個用到嘅模型。
+- **上下文唔係中轉實測值。** Claude 按 pi-ai 目錄：4.5 代 200K，其餘 1M；Codex 用 272K fallback。
+- **RC 工具 `call_id` 限制**：`api.site` 只接受 1–64 個 `[a-zA-Z0-9_.:-]` 嘅 `call_id`；目前方案 A 沿用 DSH `llm-pi-ai`，暫未能喺插件層改寫工具 ID（架構已預留 `ProviderBackend` 擴展介面供日後獨立 Adapter 方案使用）。
 
-## 私隱
+## 私隱與安全
 
-- Key 存入 DSH 本機憑證庫（`$DSH_HOME/.credentials.yaml`）嘅 `STARAPI_CLAUDE_API_KEY` / `STARAPI_CODEX_API_KEY` / `RC_CLAUDE_API_KEY` / `RC_CODEX_API_KEY`，唔會寫入 `cordis.patch.yml`，唔會回傳俾頁面，唔會寫入 log。
-- 插件只會向你設定嘅中轉位址發請求：`/v1/models`、`/v1/messages`、`/v1/responses`、`/v1/usage`。StarAPI 用 `https://www.starapi.io`，RC 用 `https://api.site`。
-- 插件嘅後台路徑喺 `/api/starapi/<組>/` 下面，受 DSH 嘅登入 cookie 同 Host/Origin 檢查保護；未登入回 401，跨站請求回 403。
+- API Key 只存入 DSH 本機憑證庫（`$DSH_HOME/.credentials.yaml`）嘅 `STARAPI_CLAUDE_API_KEY` / `STARAPI_CODEX_API_KEY` / `RC_CLAUDE_API_KEY` / `RC_CODEX_API_KEY`，絕不寫入 `cordis.patch.yml`、不回傳前端、寫入日誌與測試輸出前均經過脫敏。
+- 插件只會向你設定嘅中轉位址發請求：`/v1/models`、`/v1/messages`、`/v1/responses`、`/v1/usage`。預設 StarAPI 用 `https://www.starapi.io`，RC 用 `https://api.site`。
+- 前後端通訊經 DSH `TypertRemoteService`（`remote.starapi`）受宿主登入同來源檢查保護；未登入或者頁面來源被拒絕（HTTP 401／403）時，設定頁會提示重新整理頁面或重開 DSH。中轉站自己拒絕 Key 會另外顯示「唔接受呢條 Key」，兩者唔會混淆。
 
 ## 進階：改中轉位址
 
-如果你用鏡像網域，喺 profile 嘅 `cordis.patch.yml` 加：
+最簡單係喺 **設定 → 3rdPartyProvider → 連接與高級** 直接改，儲存即生效。亦可以喺 profile 嘅 `cordis.patch.yml` 手動加：
 
 ```yaml
 - id: starapi
@@ -155,17 +178,21 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
       rc-codex: https://your-rc-mirror.example     # 覆寫 RC Codex
 ```
 
-`roots` 可以用任何 family id（`claude` / `codex` / `rc-claude` / `rc-codex`）做 key，逐組覆寫。
+`roots` 可以用任何分組 id（`claude` / `codex` / `rc-claude` / `rc-codex`）做 key，逐組覆寫；有 `roots` 嘅分組會優先用 `roots`。
 
-## 開發
+## 開發與發佈
 
-```powershell
-node --test test/*.test.mjs  # Host 同品牌相容性測試，用本機假中轉伺服器（四組）
-node test/fake-starapi.mjs 47811   # 單獨開假伺服器，配合上面嘅位址設定做手動測試
-npm pack                   # 打包
+```bash
+npm ci
+npm run typecheck   # Host + Client 雙 tsconfig 嚴格類型檢查
+npm run build       # tsc 編譯 Host + rolldown 打包 dist/client.js（零 node:* 檢查）
+npm test            # vitest 離線單元測試、RPC 契約與 React UI 測試（用本機假中轉伺服器，四組）
+npm run check       # 依序執行 typecheck → build → test
+npm pack            # 打包 .tgz
 ```
 
-冇 build 步驟，冇第三方依賴：`index.js` 係 Host 半邊，`client.js` 係瀏覽器半邊。
+- **發佈**：推送匹配 `package.json` 版本號嘅 `v*` git tag（例如 `v2.0.0`）後，[`.github/workflows/publish.yml`](.github/workflows/publish.yml) 會執行 `npm run check`、打包 `.tgz` 上傳至 GitHub Release，並以 `--provenance` 發佈到 npm。自動發佈到 npm 需要先喺 GitHub Repo Settings 設定 `NPM_TOKEN` secret 同建立名為 `npm` 嘅 environment；未設定時可以喺本機 `npm login` 後執行 `npm publish`。
+- **發佈新版本時**：記得喺 `market/index.json` 嘅 `versions` 最前面加一筆新版本記錄（npm 來源，`publishTimestamp` 用 npm 發佈時間嘅 Unix 秒）。
 
 ## License
 

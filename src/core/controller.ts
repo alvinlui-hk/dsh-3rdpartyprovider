@@ -1,0 +1,543 @@
+/**
+ * Host domain controller: coordinates probing, `ProviderBackend` profile synchronization,
+ * `hiddenModels` filtering, gateway-deduplicated `/v1/usage` caching, and `testModel` calls.
+ */
+import {
+  canonicalHiddenModels,
+  GROUP_IDS,
+  GROUP_META,
+  modelHideKey,
+} from '../shared/rpc-contract.js'
+import type {
+  AllStatesResult,
+  ConnectReportView,
+  GatewayId,
+  GroupId,
+  GroupJobView,
+  GroupModelView,
+  GroupStateView,
+  ReadUsageRequest,
+  TestModelRequest,
+  TestModelResult,
+  UsageSnapshot,
+} from '../shared/rpc-contract.js'
+import type { ThirdPartyHostConfig } from '../settings.js'
+import type { HostContextLike, LlmServiceLike, ProviderBackend } from './backend.js'
+import type { CatalogStore } from './catalog-store.js'
+import { normalizeKey, redact, StarapiError } from './errors.js'
+import { FAMILIES, rootFor } from './families.js'
+import type { FamilyDefinition, StoredModelLike } from './families.js'
+import {
+  DEFAULT_PROBE_BUDGET_MS,
+  DEFAULT_PROBE_TIMEOUT_MS,
+  fetchRelayUsage,
+  listModels,
+  mapLimit,
+  PROBE_CONCURRENCY,
+  probeFamilyModel,
+} from './probe.js'
+
+export const USAGE_CACHE_MS = 60_000
+/**
+ * `loader/volatile-update` fires while the Settings save still holds the profile writer
+ * lock inside `configEditor.edit`; writing `llm-pi-ai` synchronously would wait on that
+ * lock (2 s cap) and fail. Deferring lets the outer edit release first and coalesces bursts.
+ */
+export const VOLATILE_SYNC_DELAY_MS = 400
+export const TEST_TIMEOUT_MS = 120_000
+
+const idleJob = (): GroupJobView => ({
+  running: false,
+  phase: 'idle',
+  done: 0,
+  total: 0,
+  error: null,
+  detail: null,
+  finishedAt: null,
+})
+
+interface UsageCacheEntry {
+  snapshot?: UsageSnapshot
+  fetchedAt?: number
+  inflight?: Promise<UsageSnapshot>
+  inflightForced?: boolean
+}
+
+export interface ControllerOptions {
+  ctx: HostContextLike
+  backend: ProviderBackend
+  catalog: CatalogStore
+  config: ThirdPartyHostConfig
+  fetchImpl?: typeof fetch
+}
+
+export class ThirdPartyController {
+  private readonly _ctx: HostContextLike
+  private readonly _backend: ProviderBackend
+  private readonly _catalog: CatalogStore
+  private readonly _config: ThirdPartyHostConfig
+  private readonly _fetchImpl: typeof fetch
+  private readonly _jobs: Record<GroupId, GroupJobView> = {
+    claude: idleJob(),
+    codex: idleJob(),
+    'rc-claude': idleJob(),
+    'rc-codex': idleJob(),
+  }
+  private readonly _usageCache = new Map<GatewayId, UsageCacheEntry>()
+  private _syncTail: Promise<void> = Promise.resolve()
+  private _syncTimer: ReturnType<typeof setTimeout> | undefined
+
+  constructor(options: ControllerOptions) {
+    this._ctx = options.ctx
+    this._backend = options.backend
+    this._catalog = options.catalog
+    this._config = options.config
+    this._fetchImpl = options.fetchImpl ?? fetch
+  }
+
+  private resolveRoot(family: FamilyDefinition): string {
+    return rootFor(family, this._config)
+  }
+
+  private hiddenSet(): Set<string> {
+    return new Set(canonicalHiddenModels(this._config.hiddenModels))
+  }
+
+  private async keyConfigured(family: FamilyDefinition): Promise<boolean> {
+    try {
+      return (await this._ctx.credentials.describe(family.keyRef))?.configured === true
+    } catch {
+      return false
+    }
+  }
+
+  private async storedKey(family: FamilyDefinition): Promise<string | undefined> {
+    const hit = await this._ctx.credentials.resolve(family.keyRef)
+    return typeof hit?.value === 'string' && hit.value.length > 0 ? hit.value : undefined
+  }
+
+  async getGroupState(group: GroupId): Promise<GroupStateView> {
+    const family = FAMILIES[group]
+    const root = this.resolveRoot(family)
+    const profile = this._backend.readProfile(family)
+    const allCatalogModels = this._catalog.hydrateFromProfile(group, profile)
+    const savedCatalog = this._catalog.get(group)
+    const hidden = this.hiddenSet()
+
+    const configured = profile !== undefined || (savedCatalog !== undefined && savedCatalog.models.length > 0)
+    const repairReasons = profile === undefined ? [] : family.repairReasons(profile)
+    const report = savedCatalog?.report ?? null
+    const reportById = new Map((report?.models ?? []).map((item) => [item.id, item]))
+
+    const models: GroupModelView[] = allCatalogModels
+      .filter((m): m is StoredModelLike & { id: string } => typeof m?.id === 'string' && m.id.length > 0)
+      .map((m) => {
+        const hideKey = modelHideKey(family.providerId, m.id)
+        const rep = reportById.get(m.id)
+        const efforts =
+          m.reasoningEfforts !== null && m.reasoningEfforts !== false && typeof m.reasoningEfforts === 'object'
+            ? Object.keys(m.reasoningEfforts)
+            : []
+        return {
+          id: m.id,
+          hideKey,
+          providerId: family.providerId,
+          group: family.id,
+          efforts,
+          maxTokens: typeof m.maxTokens === 'number' ? m.maxTokens : null,
+          contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : null,
+          hidden: hidden.has(hideKey),
+          ...(rep ? { verified: rep.verified } : {}),
+          ...(rep?.reason ? { reason: rep.reason } : {}),
+        }
+      })
+
+    const allHidden = configured && models.length > 0 && models.every((m) => m.hidden)
+    const routeReady = allHidden ? true : await this._backend.isRouteReady(family, profile)
+
+    return {
+      group: family.id,
+      providerId: family.providerId,
+      gateway: family.gateway,
+      baseURL: family.baseFor(root),
+      keySet: await this.keyConfigured(family),
+      configured,
+      allHidden,
+      needsRepair: repairReasons.length > 0,
+      repairReasons,
+      routeReady,
+      canEdit: this._backend.canEdit(),
+      models,
+      job: { ...this._jobs[group] },
+      report,
+    }
+  }
+
+  async getAllStates(): Promise<AllStatesResult> {
+    const entries = await Promise.all(GROUP_IDS.map(async (id) => [id, await this.getGroupState(id)] as const))
+    const groups = Object.fromEntries(entries) as Record<GroupId, GroupStateView>
+    return {
+      groups,
+      hiddenModels: canonicalHiddenModels(this._config.hiddenModels),
+      usagePillEnabled: this._config.usagePillEnabled !== false,
+      usagePollMinutes:
+        typeof this._config.usagePollMinutes === 'number' && Number.isFinite(this._config.usagePollMinutes)
+          ? Math.max(0, Math.min(60, Math.trunc(this._config.usagePollMinutes)))
+          : 5,
+    }
+  }
+
+  async startConnect(group: GroupId, rawKey?: string): Promise<GroupStateView> {
+    const family = FAMILIES[group]
+    if (this._jobs[group].running) {
+      throw new StarapiError('BUSY', 'a connect run is already in progress')
+    }
+    const typedKey = rawKey === undefined || rawKey === null || rawKey === '' ? undefined : normalizeKey(rawKey)
+    this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
+    this._catalog.clearReport(group)
+    this.invalidateUsageCache(family.gateway)
+    void this.runConnectJob(family, typedKey)
+    return this.getGroupState(group)
+  }
+
+  private async runConnectJob(family: FamilyDefinition, typedKey: string | undefined): Promise<void> {
+    const update = (patch: Partial<GroupJobView>): void => {
+      this._jobs[family.id] = { ...this._jobs[family.id], ...patch }
+    }
+    let keyForRedaction: string | undefined = typedKey
+    try {
+      this._backend.assertAvailable()
+      const key = typedKey ?? (await this.storedKey(family))
+      keyForRedaction = key
+      if (key === undefined) throw new StarapiError('NO_KEY', 'no key was given and none is stored')
+
+      const root = this.resolveRoot(family)
+      update({ phase: 'key' })
+      const listed = await listModels(family, root, key, this._fetchImpl)
+      if (typedKey !== undefined) {
+        await this._ctx.credentials.set(family.keyRef, typedKey)
+      }
+
+      update({ phase: 'models', total: listed.ids.length, done: 0 })
+      const budgetMs =
+        typeof this._config.probeBudgetMs === 'number' && this._config.probeBudgetMs >= 5_000
+          ? this._config.probeBudgetMs
+          : DEFAULT_PROBE_BUDGET_MS
+      const probeTimeoutMs =
+        typeof this._config.probeTimeoutMs === 'number' && this._config.probeTimeoutMs >= 2_000
+          ? this._config.probeTimeoutMs
+          : DEFAULT_PROBE_TIMEOUT_MS
+      const deadline = Date.now() + budgetMs
+
+      const probes = await mapLimit(listed.ids, PROBE_CONCURRENCY, async (id) => {
+        const outcome = await probeFamilyModel(family, root, key, id, deadline, probeTimeoutMs, this._fetchImpl)
+        update({ done: this._jobs[family.id].done + 1 })
+        return outcome
+      })
+
+      if (probes.some((probe) => probe.state === 'auth')) {
+        throw new StarapiError('KEY_INVALID', `${family.displayName} refused the key on a model call`)
+      }
+      const kept = probes.filter((probe) => probe.state !== 'missing')
+      if (kept.length === 0) {
+        throw new StarapiError('NO_USABLE_MODELS', 'the account cannot call any listed model')
+      }
+
+      update({ phase: 'saving' })
+      const entries = kept.map(family.entry)
+      const report: ConnectReportView = {
+        at: Date.now(),
+        models: kept.map((probe, idx) => ({
+          id: probe.id,
+          verified: probe.verified === true,
+          maxTokens: entries[idx]!.maxTokens,
+          ...(probe.reason === undefined ? {} : { reason: probe.reason }),
+        })),
+        dropped: probes.filter((probe) => probe.state === 'missing').map((probe) => probe.id),
+        skipped: listed.skipped,
+        upstreamDown: kept.every((probe) => probe.state === 'unknown'),
+      }
+
+      const existingProfile = this._backend.readProfile(family)
+      this._catalog.setConnected(family.id, entries, report, existingProfile)
+
+      const hidden = this.hiddenSet()
+      const visible = entries.filter((entry) => !hidden.has(modelHideKey(family.providerId, entry.id)))
+      await this._backend.writeModels(family, root, visible, this._catalog.get(family.id)?.preservedProfile)
+
+      this.invalidateUsageCache(family.gateway)
+      update({ running: false, phase: 'done', error: null, detail: null, finishedAt: Date.now() })
+    } catch (error) {
+      const secrets = keyForRedaction ? [keyForRedaction] : []
+      const detail = error instanceof StarapiError ? redact(error.detail, secrets) : redact(error, secrets)
+      this._ctx.logger?.warn?.(`starapi: ${family.id} connect failed: ${detail}`)
+      update({
+        running: false,
+        phase: 'failed',
+        error: error instanceof StarapiError ? error.code : 'FAILED',
+        detail,
+        finishedAt: Date.now(),
+      })
+    }
+  }
+
+  async removeGroup(group: GroupId, forgetKey = false): Promise<GroupStateView> {
+    const family = FAMILIES[group]
+    if (this._jobs[group].running) {
+      throw new StarapiError('BUSY', 'a connect run is in progress')
+    }
+    await this._backend.removeProfile(family)
+    this._catalog.remove(group)
+    if (forgetKey) {
+      await this._ctx.credentials.unset(family.keyRef)
+    }
+    this.invalidateUsageCache(family.gateway)
+    this._jobs[group] = idleJob()
+    return this.getGroupState(group)
+  }
+
+  /**
+   * Synchronize live `.volatile()` changes (`hiddenModels`, `roots`, `baseURL`)
+   * into configured provider profiles without re-probing.
+   */
+  syncVolatileConfig(): Promise<void> {
+    const run = this._syncTail.then(async () => {
+      if (!this._backend.canEdit()) return
+      const hidden = this.hiddenSet()
+      for (const id of GROUP_IDS) {
+        if (this._jobs[id].running) continue
+        const family = FAMILIES[id]
+        const liveProfile = this._backend.readProfile(family)
+        if (liveProfile) {
+          this._catalog.preserveProfile(id, liveProfile)
+        }
+        const allModels = this._catalog.hydrateFromProfile(id, liveProfile)
+        const saved = this._catalog.get(id)
+        if (!liveProfile && (!saved || saved.models.length === 0)) continue
+
+        // Skip touching unmigrated broken hand-made profiles until user explicitly clicks Repair.
+        if (liveProfile && family.repairReasons(liveProfile).length > 0) continue
+
+        const visible = allModels.filter(
+          (m): m is StoredModelLike & { id: string } =>
+            typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
+        )
+        const root = this.resolveRoot(family)
+        const expectedBaseUrl = family.baseFor(root)
+        const currentIds = (liveProfile?.models ?? []).map((m) => m.id).join('\0')
+        const nextIds = visible.map((m) => m.id).join('\0')
+
+        // Per-group isolation: one failing route must not block the other three.
+        try {
+          if (visible.length === 0) {
+            if (liveProfile !== undefined) {
+              await this._backend.removeProfile(family)
+              this._ctx.logger?.info?.(`starapi: ${id} all models hidden; route removed from llm-pi-ai`)
+            }
+          } else if (liveProfile === undefined || currentIds !== nextIds || liveProfile.baseURL !== expectedBaseUrl) {
+            await this._backend.writeModels(family, root, visible, saved?.preservedProfile)
+            this._ctx.logger?.info?.(`starapi: ${id} synced ${visible.length}/${allModels.length} visible models`)
+          }
+        } catch (error) {
+          this._ctx.logger?.warn?.(`starapi: ${id} hiddenModels sync failed: ${redact(error)}`)
+        }
+      }
+    }).catch((error) => {
+      this._ctx.logger?.warn?.(`starapi: volatile config sync failed: ${redact(error)}`)
+    })
+    this._syncTail = run
+    return run
+  }
+
+  /** Debounced `syncVolatileConfig()`; see {@link VOLATILE_SYNC_DELAY_MS}. */
+  scheduleVolatileSync(delayMs: number = VOLATILE_SYNC_DELAY_MS): void {
+    if (this._syncTimer !== undefined) clearTimeout(this._syncTimer)
+    this._syncTimer = setTimeout(() => {
+      this._syncTimer = undefined
+      void this.syncVolatileConfig()
+    }, delayMs)
+  }
+
+  /** Cancel any pending debounced sync (plugin dispose). */
+  dispose(): void {
+    if (this._syncTimer !== undefined) clearTimeout(this._syncTimer)
+    this._syncTimer = undefined
+  }
+
+  invalidateUsageCache(gateway?: GatewayId): void {
+    if (!gateway) {
+      this._usageCache.clear()
+      return
+    }
+    this._usageCache.delete(gateway)
+  }
+
+  private async resolveGroupForUsage(req?: ReadUsageRequest): Promise<{ family: FamilyDefinition; key: string } | { family: FamilyDefinition; key: undefined }> {
+    if (req?.group) {
+      const family = FAMILIES[req.group]
+      const key = await this.storedKey(family)
+      if (key) return { family, key }
+      // Fall back to sibling group sharing the same relay wallet if requested via gateway or sibling has key
+      if (req.gateway) {
+        const siblingId = GROUP_IDS.find((id) => id !== req.group && GROUP_META[id].gateway === req.gateway)
+        if (siblingId) {
+          const sibling = FAMILIES[siblingId]
+          const siblingKey = await this.storedKey(sibling)
+          if (siblingKey) return { family: sibling, key: siblingKey }
+        }
+      }
+      return { family, key: undefined }
+    }
+
+    const gateway: GatewayId = req?.gateway ?? 'starapi'
+    const candidates = GROUP_IDS.filter((id) => GROUP_META[id].gateway === gateway)
+    for (const id of candidates) {
+      const family = FAMILIES[id]
+      const key = await this.storedKey(family)
+      if (key) return { family, key }
+    }
+    return { family: FAMILIES[candidates[0]!], key: undefined }
+  }
+
+  async readUsage(req?: ReadUsageRequest): Promise<UsageSnapshot> {
+    const resolved = await this.resolveGroupForUsage(req)
+    const { family, key } = resolved
+    const gateway = family.gateway
+    if (!key) {
+      return {
+        status: 'error',
+        gateway,
+        group: family.id,
+        updatedAt: new Date().toISOString(),
+        balance: null,
+        unit: null,
+        todayRequests: null,
+        todayTokens: null,
+        error: { code: 'NO_KEY', detail: 'no key is stored' },
+      }
+    }
+
+    const force = req?.force === true
+    let entry = this._usageCache.get(gateway)
+    if (!entry) {
+      entry = {}
+      this._usageCache.set(gateway, entry)
+    }
+
+    while (entry.inflight) {
+      const existing = entry.inflight
+      if (!force || entry.inflightForced) {
+        return existing
+      }
+      await existing.catch(() => undefined)
+    }
+
+    const now = Date.now()
+    if (!force && entry.snapshot?.status === 'ok' && entry.fetchedAt !== undefined && now - entry.fetchedAt < USAGE_CACHE_MS) {
+      return { ...entry.snapshot, group: req?.group ?? entry.snapshot.group }
+    }
+
+    const run = (async (): Promise<UsageSnapshot> => {
+      try {
+        const root = this.resolveRoot(family)
+        const raw = await fetchRelayUsage(root, key, this._fetchImpl)
+        const snap: UsageSnapshot = {
+          status: 'ok',
+          gateway,
+          group: req?.group ?? family.id,
+          updatedAt: new Date().toISOString(),
+          balance: raw.balance,
+          unit: raw.unit,
+          todayRequests: raw.todayRequests,
+          todayTokens: raw.todayTokens,
+        }
+        entry.snapshot = snap
+        entry.fetchedAt = Date.now()
+        return snap
+      } catch (error) {
+        const code = error instanceof StarapiError ? error.code : 'UPSTREAM'
+        const detail = error instanceof StarapiError ? redact(error.detail, [key]) : redact(error, [key])
+        return {
+          status: 'error',
+          gateway,
+          group: req?.group ?? family.id,
+          updatedAt: new Date().toISOString(),
+          balance: null,
+          unit: null,
+          todayRequests: null,
+          todayTokens: null,
+          error: { code, detail },
+        }
+      }
+    })()
+
+    entry.inflight = run
+    entry.inflightForced = force
+    try {
+      return await run
+    } finally {
+      if (entry.inflight === run) {
+        entry.inflight = undefined
+        entry.inflightForced = false
+      }
+    }
+  }
+
+  async testModel(req: TestModelRequest): Promise<TestModelResult> {
+    const family = FAMILIES[req.group]
+    const llm = this._ctx.get?.('llm') as LlmServiceLike | undefined
+    if (llm === undefined) {
+      throw new StarapiError('LLM_UNAVAILABLE', 'the llm service is not mounted')
+    }
+    const profile = this._backend.readProfile(family)
+    const entry = profile?.models?.find((candidate) => candidate.id === req.model)
+    if (entry === undefined) {
+      throw new StarapiError('UNKNOWN_MODEL', `that model is not active on the ${family.providerId} route`)
+    }
+    const efforts =
+      entry.reasoningEfforts !== null && entry.reasoningEfforts !== false && typeof entry.reasoningEfforts === 'object'
+        ? entry.reasoningEfforts
+        : {}
+    if (req.effort !== undefined && !Object.hasOwn(efforts, req.effort)) {
+      throw new StarapiError('UNKNOWN_EFFORT', 'that model does not offer this thinking level')
+    }
+
+    const key = await this.storedKey(family)
+    const secrets = key ? [key] : []
+    const started = Date.now()
+    let text = ''
+    let thought = false
+    let finish: { kind?: string; failure?: { code?: string; message?: string } } | undefined
+
+    for await (const chunk of llm.stream({
+      provider: family.providerId,
+      model: req.model,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word: pong' }] }],
+      maxTokens: 2_048,
+      ...(req.effort === undefined ? {} : { reasoningEffort: req.effort }),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+    })) {
+      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+      else if (chunk.type === 'reasoning-delta') thought = true
+      else if (chunk.type === 'finish') finish = chunk.reason
+    }
+
+    const failed = finish === undefined || finish.kind === 'error' || finish.kind === 'aborted'
+    return {
+      passed: !failed,
+      group: family.id,
+      providerId: family.providerId,
+      model: req.model,
+      effort: req.effort ?? (typeof profile?.reasoning === 'string' ? profile.reasoning : null),
+      text: redact(text, secrets).trim().slice(0, 200),
+      thought,
+      ms: Date.now() - started,
+      failure: failed
+        ? {
+            code: finish?.failure?.code ?? 'NO_FINISH',
+            message: redact(finish?.failure?.message ?? 'the stream ended without a finish chunk', secrets),
+          }
+        : null,
+    }
+  }
+}

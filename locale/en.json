@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "3rdPartyProvider for DSH",
-    "description": "Set up third-party model relays from Settings → Models → Third-party model providers. Supports StarAPI Claude, StarAPI Codex, RC Claude and RC Codex, with automatic model detection and per-model thinking levels. Detection uses a small amount of relay credit; upstream outages may leave models unverified."
+    "description": "Manage third-party model relays from Settings → 3rdPartyProvider: paste each group's API key for automatic model and thinking-level detection, toggle visible models, and view live relay balance in a composer pill. Supports StarAPI Claude, StarAPI Codex, RC Claude, and RC Codex."
   }
 }

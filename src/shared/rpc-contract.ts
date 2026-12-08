@@ -1,0 +1,442 @@
+/**
+ * Shared Typert RPC contract & pure domain identifiers between Host and Web Client.
+ * Must contain ZERO Node built-in (`node:*`) dependencies (`tsconfig.client.json` enforces this).
+ */
+import type { InvocationDescriptor, TypertCodec, TypertSchema } from '@deepseek-ai/dsh-typert-protocol'
+
+export const PACKAGE_NAME = '@alvinlui-hk/dsh-starapi'
+export const REMOTE_SERVICE_NAME = 'starapi'
+export const SETTINGS_ENTRY_ID = 'starapi'
+
+export const GROUP_IDS = ['claude', 'codex', 'rc-claude', 'rc-codex'] as const
+export type GroupId = (typeof GROUP_IDS)[number]
+
+export const PROVIDER_IDS = ['starapi-claude', 'starapi-codex', 'rc-claude', 'rc-codex'] as const
+export type ProviderId = (typeof PROVIDER_IDS)[number]
+
+export const GATEWAY_IDS = ['starapi', 'rc'] as const
+export type GatewayId = (typeof GATEWAY_IDS)[number]
+
+export const EFFORT_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export type EffortLevel = (typeof EFFORT_ORDER)[number]
+
+export interface GroupStaticMeta {
+  readonly id: GroupId
+  readonly providerId: ProviderId
+  readonly gateway: GatewayId
+  readonly relayLabel: 'StarAPI' | 'RC'
+  readonly displayName: string
+  readonly defaultRoot: string
+}
+
+export const GROUP_META: Readonly<Record<GroupId, GroupStaticMeta>> = {
+  claude: {
+    id: 'claude',
+    providerId: 'starapi-claude',
+    gateway: 'starapi',
+    relayLabel: 'StarAPI',
+    displayName: 'StarAPI Claude',
+    defaultRoot: 'https://www.starapi.io',
+  },
+  codex: {
+    id: 'codex',
+    providerId: 'starapi-codex',
+    gateway: 'starapi',
+    relayLabel: 'StarAPI',
+    displayName: 'StarAPI Codex',
+    defaultRoot: 'https://www.starapi.io',
+  },
+  'rc-claude': {
+    id: 'rc-claude',
+    providerId: 'rc-claude',
+    gateway: 'rc',
+    relayLabel: 'RC',
+    displayName: 'RC Claude',
+    defaultRoot: 'https://api.site',
+  },
+  'rc-codex': {
+    id: 'rc-codex',
+    providerId: 'rc-codex',
+    gateway: 'rc',
+    relayLabel: 'RC',
+    displayName: 'RC Codex',
+    defaultRoot: 'https://api.site',
+  },
+}
+
+export function isGroupId(value: unknown): value is GroupId {
+  return typeof value === 'string' && (GROUP_IDS as readonly string[]).includes(value)
+}
+
+export function isGatewayId(value: unknown): value is GatewayId {
+  return typeof value === 'string' && (GATEWAY_IDS as readonly string[]).includes(value)
+}
+
+export function groupForProviderId(providerId: string | undefined): GroupId | undefined {
+  if (!providerId) return undefined
+  for (const id of GROUP_IDS) {
+    if (GROUP_META[id].providerId === providerId) return id
+  }
+  return undefined
+}
+
+export function gatewayForProviderId(providerId: string | undefined): GatewayId | undefined {
+  const group = groupForProviderId(providerId)
+  return group ? GROUP_META[group].gateway : undefined
+}
+
+/** Unique hide key distinguishing same-named models across relays (e.g. `starapi-claude/claude-opus-5-5` vs `rc-claude/claude-opus-5-5`). */
+export function modelHideKey(providerId: string, modelId: string): string {
+  return `${providerId}/${modelId}`
+}
+
+export function canonicalHiddenModels(input: unknown): string[] {
+  if (!Array.isArray(input)) return []
+  const unique = new Set<string>()
+  for (const item of input) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (trimmed) unique.add(trimmed)
+  }
+  return [...unique].sort()
+}
+
+export function sameHiddenModels(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = canonicalHiddenModels(a)
+  const right = canonicalHiddenModels(b)
+  if (left.length !== right.length) return false
+  return left.every((value, idx) => value === right[idx])
+}
+
+export interface SettingsNamespaceLike {
+  ns?: string
+  revision?: number
+  value?: Record<string, unknown>
+}
+
+/** Match exact `starapi` or prefixed `include:starapi` settings namespace. */
+export function matchSettingsNamespace<T extends SettingsNamespaceLike>(
+  namespaces: readonly T[] | undefined,
+): T | undefined {
+  if (!namespaces?.length) return undefined
+  return (
+    namespaces.find((item) => item?.ns === SETTINGS_ENTRY_ID)
+    ?? namespaces.find((item) => typeof item?.ns === 'string' && item.ns.endsWith(`:${SETTINGS_ENTRY_ID}`))
+  )
+}
+
+/* ── Coded Error Serialization across RPC ─────────────────────────── */
+
+const CODED_ERROR_RE = /^\[([A-Z0-9_]+)\]\s*(.*)$/s
+
+export function encodeCodedErrorMessage(code: string, detail?: string): string {
+  const clean = (detail ?? '').trim()
+  return clean ? `[${code}] ${clean}` : `[${code}]`
+}
+
+export function decodeCodedError(error: unknown): { code: string; detail: string } {
+  if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
+    const rawCode = (error as { code: string }).code
+    const rawMsg = error instanceof Error ? error.message : String((error as { detail?: unknown }).detail ?? '')
+    const match = CODED_ERROR_RE.exec(rawMsg)
+    return { code: rawCode, detail: match ? (match[2] ?? '') : rawMsg }
+  }
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  const match = CODED_ERROR_RE.exec(message)
+  if (match && match[1]) {
+    return { code: match[1], detail: match[2] ?? '' }
+  }
+  return { code: 'FAILED', detail: message }
+}
+
+/* ── Shared DTO Types ─────────────────────────────────────────────── */
+
+export type JobPhase = 'idle' | 'starting' | 'key' | 'models' | 'saving' | 'done' | 'failed'
+
+export interface GroupJobView {
+  running: boolean
+  phase: JobPhase
+  done: number
+  total: number
+  error: string | null
+  detail: string | null
+  finishedAt: number | null
+}
+
+export interface ModelReportEntry {
+  id: string
+  verified: boolean
+  maxTokens: number
+  reason?: string
+}
+
+export interface ConnectReportView {
+  at: number
+  models: ModelReportEntry[]
+  dropped: string[]
+  skipped: string[]
+  upstreamDown: boolean
+}
+
+export interface GroupModelView {
+  id: string
+  hideKey: string
+  providerId: ProviderId
+  group: GroupId
+  efforts: string[]
+  maxTokens: number | null
+  contextWindow: number | null
+  hidden: boolean
+  verified?: boolean
+  reason?: string
+}
+
+export interface GroupStateView {
+  group: GroupId
+  providerId: ProviderId
+  gateway: GatewayId
+  baseURL: string
+  keySet: boolean
+  configured: boolean
+  allHidden: boolean
+  needsRepair: boolean
+  repairReasons: string[]
+  routeReady: boolean
+  canEdit: boolean
+  models: GroupModelView[]
+  job: GroupJobView
+  report: ConnectReportView | null
+}
+
+export interface AllStatesResult {
+  groups: Record<GroupId, GroupStateView>
+  hiddenModels: string[]
+  usagePillEnabled: boolean
+  usagePollMinutes: number
+}
+
+export interface UsageSnapshot {
+  status: 'ok' | 'error'
+  gateway: GatewayId
+  group: GroupId
+  updatedAt: string
+  balance: number | null
+  unit: string | null
+  todayRequests: number | null
+  todayTokens: number | null
+  error?: { code: string; detail: string }
+}
+
+export interface TestModelResult {
+  passed: boolean
+  group: GroupId
+  providerId: ProviderId
+  model: string
+  effort: string | null
+  text: string
+  thought: boolean
+  ms: number
+  failure: { code: string; message: string } | null
+}
+
+/* ── Request Types ────────────────────────────────────────────────── */
+
+export interface GroupRequest {
+  group: GroupId
+}
+
+export interface StartConnectRequest {
+  group: GroupId
+  key?: string
+}
+
+export interface RemoveGroupRequest {
+  group: GroupId
+  forgetKey?: boolean
+}
+
+export interface ReadUsageRequest {
+  group?: GroupId
+  gateway?: GatewayId
+  force?: boolean
+}
+
+export interface TestModelRequest {
+  group: GroupId
+  model: string
+  effort?: string
+}
+
+/* ── Strict Runtime Validators & Codecs ───────────────────────────── */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function strictCodec(typeSymbol: string, parse: (value: unknown) => unknown): TypertCodec {
+  const schema: TypertSchema = { parse }
+  return { mode: 'strict', typeSymbol, create: () => schema }
+}
+
+export function parseGroupRequest(value: unknown): GroupRequest {
+  if (!isRecord(value) || !isGroupId(value.group)) {
+    throw new TypeError('Invalid GroupRequest')
+  }
+  return { group: value.group }
+}
+
+export function parseStartConnectRequest(value: unknown): StartConnectRequest {
+  if (!isRecord(value) || !isGroupId(value.group)) {
+    throw new TypeError('Invalid StartConnectRequest')
+  }
+  if (value.key !== undefined && typeof value.key !== 'string') {
+    throw new TypeError('Invalid StartConnectRequest.key')
+  }
+  return {
+    group: value.group,
+    ...(value.key !== undefined && value.key.length > 0 ? { key: value.key } : {}),
+  }
+}
+
+export function parseRemoveGroupRequest(value: unknown): RemoveGroupRequest {
+  if (!isRecord(value) || !isGroupId(value.group)) {
+    throw new TypeError('Invalid RemoveGroupRequest')
+  }
+  if (value.forgetKey !== undefined && typeof value.forgetKey !== 'boolean') {
+    throw new TypeError('Invalid RemoveGroupRequest.forgetKey')
+  }
+  return {
+    group: value.group,
+    ...(value.forgetKey === true ? { forgetKey: true } : {}),
+  }
+}
+
+export function parseReadUsageRequest(value: unknown): ReadUsageRequest | undefined {
+  if (value === undefined || value === null) return undefined
+  if (!isRecord(value)) throw new TypeError('Invalid ReadUsageRequest')
+  if (value.group !== undefined && !isGroupId(value.group)) {
+    throw new TypeError('Invalid ReadUsageRequest.group')
+  }
+  if (value.gateway !== undefined && !isGatewayId(value.gateway)) {
+    throw new TypeError('Invalid ReadUsageRequest.gateway')
+  }
+  if (value.force !== undefined && typeof value.force !== 'boolean') {
+    throw new TypeError('Invalid ReadUsageRequest.force')
+  }
+  return {
+    ...(value.group ? { group: value.group } : {}),
+    ...(value.gateway ? { gateway: value.gateway } : {}),
+    ...(value.force !== undefined ? { force: value.force } : {}),
+  }
+}
+
+export function parseTestModelRequest(value: unknown): TestModelRequest {
+  if (!isRecord(value) || !isGroupId(value.group)) {
+    throw new TypeError('Invalid TestModelRequest.group')
+  }
+  if (typeof value.model !== 'string' || !value.model.trim()) {
+    throw new TypeError('Invalid TestModelRequest.model')
+  }
+  if (value.effort !== undefined && typeof value.effort !== 'string') {
+    throw new TypeError('Invalid TestModelRequest.effort')
+  }
+  const effort = typeof value.effort === 'string' && value.effort.trim().length > 0 ? value.effort.trim() : undefined
+  return {
+    group: value.group,
+    model: value.model.trim(),
+    ...(effort ? { effort } : {}),
+  }
+}
+
+export function parseGroupStateView(value: unknown): GroupStateView {
+  if (!isRecord(value) || !isGroupId(value.group)) throw new TypeError('Invalid GroupStateView')
+  if (typeof value.providerId !== 'string' || typeof value.baseURL !== 'string') {
+    throw new TypeError('Invalid GroupStateView fields')
+  }
+  if (!Array.isArray(value.models) || !isRecord(value.job)) {
+    throw new TypeError('Invalid GroupStateView models/job')
+  }
+  return value as unknown as GroupStateView
+}
+
+export function parseAllStatesResult(value: unknown): AllStatesResult {
+  if (!isRecord(value) || !isRecord(value.groups)) throw new TypeError('Invalid AllStatesResult')
+  for (const id of GROUP_IDS) {
+    parseGroupStateView(value.groups[id])
+  }
+  if (!Array.isArray(value.hiddenModels)) throw new TypeError('Invalid AllStatesResult.hiddenModels')
+  return value as unknown as AllStatesResult
+}
+
+export function parseUsageSnapshot(value: unknown): UsageSnapshot {
+  if (!isRecord(value)) throw new TypeError('Invalid UsageSnapshot')
+  if (value.status !== 'ok' && value.status !== 'error') throw new TypeError('Invalid UsageSnapshot.status')
+  if (!isGatewayId(value.gateway) || !isGroupId(value.group)) throw new TypeError('Invalid UsageSnapshot gateway/group')
+  return value as unknown as UsageSnapshot
+}
+
+export function parseTestModelResult(value: unknown): TestModelResult {
+  if (!isRecord(value) || typeof value.passed !== 'boolean' || !isGroupId(value.group)) {
+    throw new TypeError('Invalid TestModelResult')
+  }
+  return value as unknown as TestModelResult
+}
+
+const groupStateCodec = strictCodec(`${PACKAGE_NAME}#GroupStateView`, parseGroupStateView)
+
+function directMethod(
+  method: string,
+  reqCodec: TypertCodec | undefined,
+  resCodec: TypertCodec,
+  acceptsUndefined = false,
+): InvocationDescriptor {
+  return {
+    id: `${PACKAGE_NAME}#${REMOTE_SERVICE_NAME}/${method}`,
+    service: REMOTE_SERVICE_NAME,
+    namespace: REMOTE_SERVICE_NAME,
+    method,
+    invocation: { kind: 'direct' },
+    parameters: reqCodec
+      ? [
+          {
+            name: 'request',
+            wire: 'request',
+            source: 'json',
+            ...(acceptsUndefined ? { acceptsUndefined: true as const } : {}),
+            codec: reqCodec,
+          },
+        ]
+      : [],
+    result: resCodec,
+  }
+}
+
+export const STARAPI_REMOTE_INVOCATIONS: readonly InvocationDescriptor[] = [
+  directMethod('getAllStates', undefined, strictCodec(`${PACKAGE_NAME}#AllStatesResult`, parseAllStatesResult)),
+  directMethod(
+    'getGroupState',
+    strictCodec(`${PACKAGE_NAME}#GroupRequest`, parseGroupRequest),
+    groupStateCodec,
+  ),
+  directMethod(
+    'startConnect',
+    strictCodec(`${PACKAGE_NAME}#StartConnectRequest`, parseStartConnectRequest),
+    groupStateCodec,
+  ),
+  directMethod(
+    'removeGroup',
+    strictCodec(`${PACKAGE_NAME}#RemoveGroupRequest`, parseRemoveGroupRequest),
+    groupStateCodec,
+  ),
+  directMethod(
+    'readUsage',
+    strictCodec(`${PACKAGE_NAME}#ReadUsageRequest`, parseReadUsageRequest),
+    strictCodec(`${PACKAGE_NAME}#UsageSnapshot`, parseUsageSnapshot),
+    true,
+  ),
+  directMethod(
+    'testModel',
+    strictCodec(`${PACKAGE_NAME}#TestModelRequest`, parseTestModelRequest),
+    strictCodec(`${PACKAGE_NAME}#TestModelResult`, parseTestModelResult),
+  ),
+]

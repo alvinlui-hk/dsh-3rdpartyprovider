@@ -1,0 +1,417 @@
+/**
+ * 3rdPartyProvider Settings Card (`Providers & Keys` / `Models` / `Connection & Advanced`).
+ */
+import React from 'react'
+import { Button, DirtyBar, Notice, ProviderShell } from 'dsh-provider-ui'
+import {
+  canonicalHiddenModels,
+  GROUP_IDS,
+  matchSettingsNamespace,
+  sameHiddenModels,
+  SETTINGS_ENTRY_ID,
+} from '../../shared/rpc-contract.js'
+import type {
+  GroupId,
+  GroupStateView,
+  SettingsNamespaceLike,
+} from '../../shared/rpc-contract.js'
+import { formatErrorText, useClientTranslator } from '../i18n.js'
+import type { ClientLocaleServiceLike } from '../i18n.js'
+import { unwrapEnvelope } from '../remote.js'
+import type { ClientContextLike, StarapiClientApi } from '../remote.js'
+import {
+  AdvancedTab,
+  extractAdvancedSettings,
+  parseBoundedInt,
+  sameAdvancedSettings,
+  validateAdvancedDraft,
+} from './AdvancedTab.js'
+import type { AdvancedSettingsDraft } from './AdvancedTab.js'
+import { ModelsTab } from './ModelsTab.js'
+import { ProvidersTab } from './ProvidersTab.js'
+
+interface SettingsDocument {
+  writable?: boolean
+  namespaces?: SettingsNamespaceLike[]
+}
+
+function isMatchingNamespaceId(ns: string | undefined, activeNs: string | null): boolean {
+  if (!ns) return true
+  if (activeNs && ns === activeNs) return true
+  return ns === SETTINGS_ENTRY_ID || ns.endsWith(`:${SETTINGS_ENTRY_ID}`)
+}
+
+const DEFAULT_ADVANCED = extractAdvancedSettings(undefined)
+
+export function ThirdPartySettingsCard({
+  remote,
+  api,
+  locale,
+}: {
+  remote: ClientContextLike['remote']
+  api: StarapiClientApi
+  locale?: ClientLocaleServiceLike
+}) {
+  const t = useClientTranslator(locale)
+  const [tab, setTab] = React.useState<'providers' | 'models' | 'advanced'>('providers')
+  const [groups, setGroups] = React.useState<Partial<Record<GroupId, GroupStateView>>>({})
+  const [refreshingStates, setRefreshingStates] = React.useState(false)
+  const [statesError, setStatesError] = React.useState<string | null>(null)
+
+  const [matchedNs, setMatchedNs] = React.useState<string | null>(null)
+  const [revision, setRevision] = React.useState<number | null>(null)
+  const [writable, setWritable] = React.useState(false)
+  const [settingsLoaded, setSettingsLoaded] = React.useState(false)
+
+  const [hiddenDraft, setHiddenDraft] = React.useState<string[]>([])
+  const [advBaseline, setAdvBaseline] = React.useState<AdvancedSettingsDraft>(DEFAULT_ADVANCED)
+  const [advDraft, setAdvDraft] = React.useState<AdvancedSettingsDraft>(DEFAULT_ADVANCED)
+  const [saving, setSaving] = React.useState(false)
+  const [status, setStatus] = React.useState<{ kind: 'ok' | 'error' | 'busy'; text: string } | null>(null)
+
+  const aliveRef = React.useRef(true)
+  const statesReqRef = React.useRef(0)
+  const baselineHiddenRef = React.useRef<string[]>([])
+  const desiredHiddenRef = React.useRef<string[]>([])
+  const hiddenFlushingRef = React.useRef(false)
+  const advBaselineRef = React.useRef<AdvancedSettingsDraft>(DEFAULT_ADVANCED)
+  const matchedNsRef = React.useRef<string | null>(null)
+  const revisionRef = React.useRef<number | null>(null)
+  const writableRef = React.useRef(false)
+
+  React.useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
+  const loadStates = React.useCallback(
+    async (manual = false) => {
+      const reqId = ++statesReqRef.current
+      if (manual) setRefreshingStates(true)
+      try {
+        const res = await api.getAllStates()
+        if (!aliveRef.current || reqId !== statesReqRef.current) return
+        setGroups(res.groups)
+        setStatesError(null)
+      } catch (err) {
+        if (aliveRef.current && reqId === statesReqRef.current) {
+          setStatesError(formatErrorText(t, err))
+        }
+      } finally {
+        if (aliveRef.current && manual && reqId === statesReqRef.current) {
+          setRefreshingStates(false)
+        }
+      }
+    },
+    [api, t],
+  )
+
+  const loadSettings = React.useCallback(async () => {
+    if (!remote?.settings?.describe) {
+      setSettingsLoaded(true)
+      setWritable(false)
+      return
+    }
+    try {
+      const doc = unwrapEnvelope(await remote.settings.describe()) as SettingsDocument
+      if (!aliveRef.current) return
+      const ns = matchSettingsNamespace(doc.namespaces)
+      const nsId = typeof ns?.ns === 'string' ? ns.ns : null
+      const nextWritable = doc.writable === true && nsId !== null
+      const nextRevision = typeof ns?.revision === 'number' ? ns.revision : null
+
+      matchedNsRef.current = nsId
+      writableRef.current = nextWritable
+      revisionRef.current = nextRevision
+      setMatchedNs(nsId)
+      setWritable(nextWritable)
+      setRevision(nextRevision)
+      setSettingsLoaded(true)
+
+      const hidden = canonicalHiddenModels(ns?.value?.hiddenModels)
+      const prevBaseline = baselineHiddenRef.current
+      baselineHiddenRef.current = hidden
+      if (!hiddenFlushingRef.current && sameHiddenModels(desiredHiddenRef.current, prevBaseline)) {
+        desiredHiddenRef.current = hidden
+        setHiddenDraft(hidden)
+      }
+
+      const nextAdv = extractAdvancedSettings(ns?.value)
+      const prevAdv = advBaselineRef.current
+      advBaselineRef.current = nextAdv
+      setAdvBaseline(nextAdv)
+      setAdvDraft((cur) => (sameAdvancedSettings(cur, prevAdv) ? nextAdv : cur))
+
+      api.setPillConfig({
+        enabled: nextAdv.usagePillEnabled,
+        pollMinutes: parseBoundedInt(nextAdv.usagePollMinutes, 0, 60) ?? 5,
+      })
+    } catch (err) {
+      if (aliveRef.current) {
+        setStatus({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+      }
+    }
+  }, [remote, api])
+
+  React.useEffect(() => {
+    void loadStates(false)
+    void loadSettings()
+    const offStates = api.subscribeStatesChanged(() => {
+      void loadStates(false)
+    })
+    const offRemote = remote?.$on?.('settings:updated', (ns?: string) => {
+      if (isMatchingNamespaceId(ns, matchedNsRef.current)) {
+        void loadSettings()
+        void loadStates(false)
+      }
+    })
+    return () => {
+      offStates()
+      offRemote?.()
+    }
+  }, [api, remote, loadStates, loadSettings])
+
+  const anyJobRunning = GROUP_IDS.some((id) => groups[id]?.job.running === true)
+  React.useEffect(() => {
+    if (!anyJobRunning) return undefined
+    const timer = setInterval(() => {
+      void loadStates(false)
+    }, 1_000)
+    return () => clearInterval(timer)
+  }, [anyJobRunning, loadStates])
+
+  const handleGroupUpdated = React.useCallback((next: GroupStateView) => {
+    setGroups((prev) => ({ ...prev, [next.group]: next }))
+  }, [])
+
+  const mutateWithRevision = React.useCallback(
+    async (
+      ns: string,
+      ops: Array<{ op: 'set'; path: string[]; value: unknown }>,
+      initialRev: number,
+    ): Promise<void> => {
+      if (!remote?.settings?.mutate) throw new Error(t('settings.noDescribe'))
+      try {
+        unwrapEnvelope(await remote.settings.mutate(ns, ops, initialRev))
+      } catch (err) {
+        // One retry on revision conflict after re-describing settings
+        const doc = unwrapEnvelope(await remote.settings.describe()) as SettingsDocument
+        const fresh = matchSettingsNamespace(doc.namespaces)
+        if (typeof fresh?.revision === 'number' && fresh.revision !== initialRev) {
+          revisionRef.current = fresh.revision
+          setRevision(fresh.revision)
+          unwrapEnvelope(await remote.settings.mutate(ns, ops, fresh.revision))
+          return
+        }
+        throw err
+      }
+    },
+    [remote, t],
+  )
+
+  const flushHiddenModels = React.useCallback(async () => {
+    if (hiddenFlushingRef.current) return
+    hiddenFlushingRef.current = true
+    try {
+      while (aliveRef.current && !sameHiddenModels(desiredHiddenRef.current, baselineHiddenRef.current)) {
+        const ns = matchedNsRef.current
+        const rev = revisionRef.current
+        if (!writableRef.current || !ns || rev === null) break
+        const target = [...desiredHiddenRef.current]
+        await mutateWithRevision(ns, [{ op: 'set', path: ['hiddenModels'], value: target }], rev)
+        if (!aliveRef.current) return
+        baselineHiddenRef.current = target
+        await loadSettings()
+      }
+      if (aliveRef.current) {
+        api.notifyStatesChanged()
+      }
+    } catch (err) {
+      if (aliveRef.current) {
+        setStatus({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+        await loadSettings()
+      }
+    } finally {
+      hiddenFlushingRef.current = false
+    }
+  }, [api, loadSettings, mutateWithRevision])
+
+  const applyHiddenModelsImmediate = (next: string[]) => {
+    const canonical = canonicalHiddenModels(next)
+    desiredHiddenRef.current = canonical
+    setHiddenDraft(canonical)
+    void flushHiddenModels()
+  }
+
+  const toggleModel = (hideKey: string) => {
+    const set = new Set(desiredHiddenRef.current)
+    if (set.has(hideKey)) set.delete(hideKey)
+    else set.add(hideKey)
+    applyHiddenModelsImmediate([...set])
+  }
+
+  const selectAllModels = (visibleIds: readonly string[]) => {
+    const set = new Set(desiredHiddenRef.current)
+    for (const id of visibleIds) set.delete(id)
+    applyHiddenModelsImmediate([...set])
+  }
+
+  const selectNoneModels = (visibleIds: readonly string[]) => {
+    const set = new Set(desiredHiddenRef.current)
+    for (const id of visibleIds) set.add(id)
+    applyHiddenModelsImmediate([...set])
+  }
+
+  const advDirty = !sameAdvancedSettings(advDraft, advBaseline)
+  const advValid = validateAdvancedDraft(advDraft)
+
+  const saveAdvanced = async () => {
+    const ns = matchedNs ?? matchedNsRef.current
+    const rev = revisionRef.current ?? revision
+    if (!advDirty || !advValid || !writable || !ns || rev === null || saving) return
+
+    const pollParsed = parseBoundedInt(advDraft.usagePollMinutes, 0, 60)
+    const timeoutParsed = parseBoundedInt(advDraft.probeTimeoutMs, 5_000, 120_000)
+    const budgetParsed = parseBoundedInt(advDraft.probeBudgetMs, 15_000, 600_000)
+    if (pollParsed === undefined || timeoutParsed === undefined || budgetParsed === undefined) return
+
+    const nextRoots = {
+      claude: advDraft.roots.claude.trim(),
+      codex: advDraft.roots.codex.trim(),
+      'rc-claude': advDraft.roots['rc-claude'].trim(),
+      'rc-codex': advDraft.roots['rc-codex'].trim(),
+    }
+
+    const ops: Array<{ op: 'set'; path: string[]; value: unknown }> = [
+      { op: 'set', path: ['roots'], value: nextRoots },
+      { op: 'set', path: ['baseURL'], value: '' },
+      { op: 'set', path: ['usagePillEnabled'], value: advDraft.usagePillEnabled },
+      { op: 'set', path: ['usagePollMinutes'], value: pollParsed },
+      { op: 'set', path: ['probeTimeoutMs'], value: timeoutParsed },
+      { op: 'set', path: ['probeBudgetMs'], value: budgetParsed },
+    ]
+
+    setSaving(true)
+    setStatus({ kind: 'busy', text: t('settings.saving') })
+    try {
+      await mutateWithRevision(ns, ops, rev)
+      if (!aliveRef.current) return
+      const normalized: AdvancedSettingsDraft = {
+        roots: nextRoots,
+        usagePillEnabled: advDraft.usagePillEnabled,
+        usagePollMinutes: String(pollParsed),
+        probeTimeoutMs: String(timeoutParsed),
+        probeBudgetMs: String(budgetParsed),
+      }
+      advBaselineRef.current = normalized
+      setAdvBaseline(normalized)
+      setAdvDraft(normalized)
+      api.setPillConfig({ enabled: normalized.usagePillEnabled, pollMinutes: pollParsed })
+      api.notifyStatesChanged({ invalidateGateway: 'all' })
+      setStatus({ kind: 'ok', text: t('settings.saved') })
+      await loadSettings()
+      await loadStates(false)
+    } catch (err) {
+      if (aliveRef.current) {
+        setStatus({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
+        await loadSettings()
+      }
+    } finally {
+      if (aliveRef.current) setSaving(false)
+    }
+  }
+
+  const totalConfigured = GROUP_IDS.filter((id) => groups[id]?.configured).length
+  const totalVisibleModels = GROUP_IDS.reduce((acc, id) => {
+    const g = groups[id]
+    if (!g?.configured) return acc
+    return acc + g.models.filter((m) => !hiddenDraft.includes(m.hideKey)).length
+  }, 0)
+
+  return (
+    <ProviderShell
+      className="thirdparty-settings-card"
+      title={t('settings.title')}
+      subtitle={t('settings.subtitle')}
+      headerExtra={
+        <Button size="sm" disabled={refreshingStates} onClick={() => { void loadStates(true) }}>
+          {refreshingStates ? t('models.refreshing') : t('action.refreshAll')}
+        </Button>
+      }
+      activeTab={tab}
+      onTabChange={setTab}
+      tablistAriaLabel={t('settings.tablist')}
+      tabs={[
+        {
+          id: 'providers',
+          label: `${t('settings.tab.providers')}${totalConfigured > 0 ? ` (${totalConfigured})` : ''}`,
+          keepMounted: true,
+          content: (
+            <>
+              {statesError ? <Notice kind="error">{statesError}</Notice> : null}
+              <ProvidersTab
+                groups={groups}
+                api={api}
+                active={tab === 'providers'}
+                onGroupUpdated={handleGroupUpdated}
+                t={t}
+              />
+            </>
+          ),
+        },
+        {
+          id: 'models',
+          label: `${t('settings.tab.models')}${totalVisibleModels > 0 ? ` (${totalVisibleModels})` : ''}`,
+          keepMounted: true,
+          content: (
+            <>
+              {statesError ? <Notice kind="error">{statesError}</Notice> : null}
+              {settingsLoaded && !writable ? <Notice kind="warn">{t('settings.readonly')}</Notice> : null}
+              <ModelsTab
+                groups={groups}
+                hiddenModels={hiddenDraft}
+                disabled={!writable}
+                refreshing={refreshingStates}
+                onToggle={toggleModel}
+                onSelectAll={selectAllModels}
+                onSelectNone={selectNoneModels}
+                onRefresh={() => { void loadStates(true) }}
+                api={api}
+                t={t}
+              />
+            </>
+          ),
+        },
+        {
+          id: 'advanced',
+          label: t('settings.tab.advanced'),
+          keepMounted: true,
+          content: (
+            <>
+              {status ? <Notice kind={status.kind}>{status.text}</Notice> : null}
+              {settingsLoaded && !writable ? <Notice kind="warn">{t('settings.readonly')}</Notice> : null}
+              <AdvancedTab
+                draft={advDraft}
+                disabled={!writable || saving}
+                onChange={setAdvDraft}
+                t={t}
+              />
+              <DirtyBar
+                dirty={advDirty}
+                saving={saving}
+                canSave={advValid && writable}
+                saveLabel={t('settings.saveAdvanced')}
+                savingLabel={t('settings.saving')}
+                discardLabel={t('settings.discard')}
+                onSave={() => { void saveAdvanced() }}
+                onDiscard={() => setAdvDraft(advBaseline)}
+              />
+            </>
+          ),
+        },
+      ]}
+    />
+  )
+}

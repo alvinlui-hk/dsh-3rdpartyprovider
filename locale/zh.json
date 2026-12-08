@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "3rdPartyProvider for DSH",
-    "description": "一站式設定第三方模型中轉服務：去「設定 → 模型 → 第三方模型供應商」貼上對應分組嘅 Key，自動偵測模型同逐個模型設定思考級別。目前支援 StarAPI Claude、StarAPI Codex、RC Claude 同 RC Codex。偵測會用少量額度；上游故障時模型可能標為未驗證。"
+    "description": "一站式管理第三方模型中轉服務：去「設定 → 3rdPartyProvider」貼上對應分組嘅 Key，自動偵測模型與思考級別、按需開關顯示模型，並喺對話輸入框旁即時查看中轉站餘額與今日用量。支援 StarAPI Claude、StarAPI Codex、RC Claude 同 RC Codex。"
   }
 }

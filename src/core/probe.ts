@@ -1,0 +1,351 @@
+/**
+ * Relay HTTP client, `/v1/models` listing, per-model capability probes, and `/v1/usage` reader.
+ */
+import { redact, StarapiError } from './errors.js'
+import {
+  classifyClaudeAvailability,
+  classifyCodexAvailability,
+  classifyEffort,
+  classifyOff,
+  classifyRcAvailability,
+  OUTPUT_CAPS,
+} from './families.js'
+import type { AvailabilityResult, FamilyDefinition, ModelProbeOutcome, RelayHttpResult } from './families.js'
+
+export const LIST_TIMEOUT_MS = 30_000
+export const DEFAULT_PROBE_TIMEOUT_MS = 25_000
+export const DEFAULT_PROBE_BUDGET_MS = 150_000
+export const PROBE_CONCURRENCY = 2
+export const RETRY_DELAY_MS = 1_500
+
+const PING_TEXT = 'Reply with the single word: ok'
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Run `task` over `items` with at most `limit` in flight, preserving input order. */
+export async function mapLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await task(items[index]!, index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return results
+}
+
+export interface RelayRequestOptions {
+  key: string
+  body?: unknown
+  timeoutMs: number
+  style?: 'anthropic' | 'bearer'
+  fetchImpl?: typeof fetch
+}
+
+/** One relay HTTP request. Never throws: transport failure returns `status: 0`. */
+export async function relayRequest(
+  root: string,
+  path: string,
+  { key, body, timeoutMs, style = 'bearer', fetchImpl = fetch }: RelayRequestOptions,
+): Promise<RelayHttpResult> {
+  let response: Response
+  try {
+    response = await fetchImpl(`${root}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(Math.max(1_000, timeoutMs)),
+      headers:
+        style === 'anthropic'
+          ? {
+              'x-api-key': key,
+              'anthropic-version': '2023-06-01',
+              'content-type': 'application/json',
+              accept: 'application/json',
+            }
+          : {
+              authorization: `Bearer ${key}`,
+              'content-type': 'application/json',
+              accept: 'application/json',
+            },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch (error) {
+    const errName = error && typeof error === 'object' && 'name' in error ? String((error as { name?: unknown }).name) : ''
+    return {
+      status: 0,
+      errorType: errName === 'TimeoutError' ? 'timeout' : 'network',
+      message: redact(error, [key]),
+      json: undefined,
+    }
+  }
+
+  let text = ''
+  try {
+    text = await response.text()
+  } catch {
+    /* unreadable body treated as empty */
+  }
+
+  let json: Record<string, unknown> | undefined
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      json = parsed as Record<string, unknown>
+    }
+  } catch {
+    json = undefined
+  }
+
+  const rawError = json?.error
+  const nested = rawError !== null && typeof rawError === 'object' && !Array.isArray(rawError)
+    ? (rawError as Record<string, unknown>)
+    : undefined
+  const errorMessage = nested
+    ? String(nested.message ?? '')
+    : typeof rawError === 'string'
+      ? rawError
+      : String(json?.message ?? '')
+  const rawType = nested ? (nested.type ?? nested.code) : (json?.code ?? json?.type)
+
+  return {
+    status: response.status,
+    json,
+    errorType: typeof rawType === 'string' ? rawType : undefined,
+    message: redact(errorMessage, [key]),
+  }
+}
+
+export interface ListedModels {
+  ids: string[]
+  skipped: string[]
+}
+
+/** List chat models offered for `family` by `GET /v1/models`. */
+export async function listModels(
+  family: FamilyDefinition,
+  root: string,
+  key: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ListedModels> {
+  const result = await relayRequest(root, '/v1/models', { key, timeoutMs: LIST_TIMEOUT_MS, fetchImpl })
+  if (result.status === 401 || result.errorType === 'INVALID_API_KEY') {
+    throw new StarapiError('KEY_INVALID', `${family.displayName} refused the key`)
+  }
+  if (result.status === 0) throw new StarapiError('NETWORK', result.message)
+  if (result.status !== 200) throw new StarapiError('UPSTREAM', `model list HTTP ${result.status} ${result.message}`.trim())
+
+  const data = Array.isArray(result.json?.data) ? (result.json.data as Array<{ id?: unknown }>) : []
+  const ids = [...new Set(data.map((row) => row?.id).filter((id): id is string => typeof id === 'string'))]
+  const chat = ids.filter(family.isModel)
+  if (chat.length === 0) throw new StarapiError('NO_MODELS', `the key lists no ${family.id} chat model`)
+  return { ids: chat, skipped: ids.filter((id) => family.isListedNonChat(id)) }
+}
+
+function asker(
+  root: string,
+  key: string,
+  path: string,
+  style: 'anthropic' | 'bearer',
+  deadline: number,
+  probeTimeoutMs: number,
+  fetchImpl: typeof fetch,
+): (body: unknown) => Promise<RelayHttpResult> {
+  const transient = (result: RelayHttpResult): boolean =>
+    result.status === 429 || result.status === 0 || result.status >= 500
+  return async (body: unknown) => {
+    const left = deadline - Date.now()
+    if (left < 2_000) return { status: 0, errorType: 'budget', message: 'probe budget exhausted' }
+    let result = await relayRequest(root, path, {
+      key,
+      body,
+      style,
+      timeoutMs: Math.min(probeTimeoutMs, left),
+      fetchImpl,
+    })
+    if (transient(result) && deadline - Date.now() > RETRY_DELAY_MS + 2_000) {
+      await sleep(RETRY_DELAY_MS)
+      result = await relayRequest(root, path, {
+        key,
+        body,
+        style,
+        timeoutMs: Math.min(probeTimeoutMs, deadline - Date.now()),
+        fetchImpl,
+      })
+    }
+    return result
+  }
+}
+
+async function largestCap(accepts: (cap: number) => Promise<boolean>): Promise<number | undefined> {
+  for (let index = 0; index < OUTPUT_CAPS.length; index++) {
+    const candidate = OUTPUT_CAPS[index]!
+    if (!(await accepts(candidate))) continue
+    if (index > 0) {
+      const prev = OUTPUT_CAPS[index - 1]!
+      if (await accepts(prev)) return prev
+    }
+    return candidate
+  }
+  return undefined
+}
+
+export async function probeClaude(
+  root: string,
+  key: string,
+  id: string,
+  deadline: number,
+  probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ModelProbeOutcome> {
+  const ask = asker(root, key, '/v1/messages', 'anthropic', deadline, probeTimeoutMs, fetchImpl)
+  const ping = [{ role: 'user', content: PING_TEXT }]
+  const availability = classifyClaudeAvailability(
+    await ask({ model: id, max_tokens: 16, thinking: { type: 'disabled' }, messages: ping }),
+  )
+  if (availability.state !== 'ok') {
+    return {
+      id,
+      state: availability.state,
+      verified: false,
+      ...('reason' in availability ? { reason: availability.reason } : {}),
+    }
+  }
+  const cap = await largestCap(async (value) => (await ask({ model: id, max_tokens: value, messages: ping })).status === 200)
+  return {
+    id,
+    state: 'ok',
+    off: availability.off,
+    cap,
+    verified: cap !== undefined,
+    ...(cap === undefined ? { reason: 'output cap unconfirmed' } : {}),
+  }
+}
+
+export async function probeResponses(
+  root: string,
+  key: string,
+  id: string,
+  deadline: number,
+  classify: (res: RelayHttpResult) => AvailabilityResult,
+  {
+    probeOff = false,
+    probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+    fetchImpl = fetch,
+  }: {
+    probeOff?: boolean
+    probeTimeoutMs?: number
+    fetchImpl?: typeof fetch
+  } = {},
+): Promise<ModelProbeOutcome> {
+  const ask = asker(root, key, '/v1/responses', 'bearer', deadline, probeTimeoutMs, fetchImpl)
+  const body = (effort: string, cap = 16) => ({
+    model: id,
+    input: PING_TEXT,
+    max_output_tokens: cap,
+    store: false,
+    reasoning: { effort },
+  })
+  const availability = classify(await ask(body('low')))
+  if (availability.state !== 'ok') {
+    return {
+      id,
+      state: availability.state,
+      verified: false,
+      ...('reason' in availability ? { reason: availability.reason } : {}),
+    }
+  }
+  const xhigh = classifyEffort(await ask(body('xhigh')), 'xhigh')
+  const max = classifyEffort(await ask(body('max')), 'max')
+  const off = probeOff ? classifyOff(await ask(body('none'))) : undefined
+  const cap = await largestCap(async (value) => (await ask(body('low', value))).status === 200)
+  const verified = cap !== undefined && xhigh !== undefined && max !== undefined && (!probeOff || off !== undefined)
+  const reason = !verified
+    ? xhigh === undefined
+      ? 'xhigh unconfirmed'
+      : max === undefined
+        ? 'max unconfirmed'
+        : probeOff && off === undefined
+          ? 'off unconfirmed'
+          : 'output cap unconfirmed'
+    : undefined
+  return {
+    id,
+    state: 'ok',
+    xhigh,
+    max,
+    ...(probeOff ? { off } : {}),
+    cap,
+    verified,
+    ...(reason === undefined ? {} : { reason }),
+  }
+}
+
+export async function probeFamilyModel(
+  family: FamilyDefinition,
+  root: string,
+  key: string,
+  id: string,
+  deadline: number,
+  probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ModelProbeOutcome> {
+  switch (family.probeKind) {
+    case 'claude':
+      return probeClaude(root, key, id, deadline, probeTimeoutMs, fetchImpl)
+    case 'codex':
+      return probeResponses(root, key, id, deadline, classifyCodexAvailability, { probeTimeoutMs, fetchImpl })
+    case 'rc-claude':
+      return probeResponses(root, key, id, deadline, classifyRcAvailability, { probeTimeoutMs, fetchImpl })
+    case 'rc-codex':
+      return probeResponses(root, key, id, deadline, classifyRcAvailability, {
+        probeOff: true,
+        probeTimeoutMs,
+        fetchImpl,
+      })
+  }
+}
+
+export interface RawRelayUsage {
+  balance: number | null
+  unit: string | null
+  todayRequests: number | null
+  todayTokens: number | null
+}
+
+/** Query `GET /v1/usage` on a relay root and sanitize numeric fields. */
+export async function fetchRelayUsage(
+  root: string,
+  key: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<RawRelayUsage> {
+  const result = await relayRequest(root, '/v1/usage', { key, timeoutMs: LIST_TIMEOUT_MS, fetchImpl })
+  if (result.status === 401) throw new StarapiError('KEY_INVALID', 'Relay refused the key')
+  if (result.status === 0) throw new StarapiError('NETWORK', result.message)
+  if (result.status !== 200 || result.json === undefined) {
+    throw new StarapiError('UPSTREAM', `usage HTTP ${result.status}`)
+  }
+  const toNum = (val: unknown): number | null => {
+    if (val === null || val === undefined || val === '') return null
+    const num = Number(val)
+    return Number.isFinite(num) ? num : null
+  }
+  const usageObj = result.json.usage && typeof result.json.usage === 'object'
+    ? (result.json.usage as Record<string, unknown>)
+    : undefined
+  const today = usageObj?.today && typeof usageObj.today === 'object'
+    ? (usageObj.today as Record<string, unknown>)
+    : undefined
+  return {
+    balance: toNum(result.json.balance ?? result.json.remaining),
+    unit: typeof result.json.unit === 'string' ? result.json.unit : null,
+    todayRequests: toNum(today?.requests),
+    todayTokens: toNum(today?.total_tokens),
+  }
+}
