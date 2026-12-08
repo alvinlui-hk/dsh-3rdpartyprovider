@@ -88,6 +88,8 @@ export interface ClientContextLike {
 
 interface RawStarapiRemoteFace {
   getAllStates?(): Promise<unknown>
+  /** v2.0.1+; absent on 2.0.0 hosts. */
+  syncVisibility?(): Promise<unknown>
   getGroupState?(req: { group: GroupId }): Promise<unknown>
   startConnect?(req: StartConnectRequest): Promise<unknown>
   removeGroup?(req: RemoveGroupRequest): Promise<unknown>
@@ -102,6 +104,8 @@ export interface PillConfigSnapshot {
 
 export interface StarapiClientApi {
   getAllStates(): Promise<AllStatesResult>
+  /** Sync hiddenModels into llm-pi-ai now; falls back to `getAllStates()` on pre-2.0.1 hosts. */
+  syncVisibility(): Promise<AllStatesResult>
   getGroupState(group: GroupId): Promise<GroupStateView>
   startConnect(group: GroupId, key?: string): Promise<GroupStateView>
   removeGroup(group: GroupId, forgetKey?: boolean): Promise<GroupStateView>
@@ -211,6 +215,17 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
   return {
     async getAllStates() {
       const res = await call<AllStatesResult>((face) => face.getAllStates?.())
+      updatePillConfig({
+        enabled: res.usagePillEnabled !== false,
+        pollMinutes: res.usagePollMinutes,
+      })
+      return res
+    },
+
+    async syncVisibility() {
+      const res = await call<AllStatesResult>((face) =>
+        typeof face.syncVisibility === 'function' ? face.syncVisibility() : face.getAllStates?.(),
+      )
       updatePillConfig({
         enabled: res.usagePillEnabled !== false,
         pollMinutes: res.usagePollMinutes,

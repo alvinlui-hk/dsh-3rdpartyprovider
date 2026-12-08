@@ -34,7 +34,8 @@ export const KNOWN_CLAUDE: Readonly<Record<string, KnownClaudeSpec>> = {
   'claude-opus-4-8': { off: true, xhigh: true, maxTokens: 128_000 },
   'claude-opus-5': { off: true, xhigh: true, maxTokens: 128_000 },
   // Live 2026-12-08: StarAPI answers `thinking.type=disabled` with a generic 400 for this model.
-  'claude-sonnet-5': { off: false, xhigh: true, maxTokens: 128_000 },
+  // `off` here is reference only (matches v1.3.3); Claude's off switch is decided by the live probe.
+  'claude-sonnet-5': { off: true, xhigh: true, maxTokens: 128_000 },
   'claude-opus-5-5': { off: false, xhigh: true, maxTokens: 128_000 },
   'claude-sonnet-5-5': { off: false, xhigh: true, maxTokens: FALLBACK_OUTPUT_CAP },
   'claude-haiku-5-5': { off: false, xhigh: true, maxTokens: FALLBACK_OUTPUT_CAP },
@@ -248,7 +249,10 @@ export function buildRcCodexEntry(probe: ModelProbeOutcome): BuiltModelEntry {
       probe.xhigh ?? known?.xhigh ?? false,
       probe.max ?? known?.max ?? false,
       // Only a probe that saw `none` echoed back proves a real off switch; unconfirmed => no "off".
-      probe.off === true,
+      // The reference table also vetoes fake-off models (api.site echoes `none` without disabling
+      // thinking; gpt-6-sol since 2026-12-08). Must agree with `rcCodexRepairReasons`, otherwise a
+      // fresh connect writes a profile that immediately needs repair and live sync skips it.
+      probe.off === true && KNOWN_RC_CODEX[probe.id]?.off !== false,
     ),
   }
 }

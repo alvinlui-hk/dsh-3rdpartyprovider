@@ -191,6 +191,32 @@ export interface GroupModelView {
   reason?: string
 }
 
+/** What started a hiddenModels/roots sync run. */
+export type SyncTrigger = 'startup' | 'volatile' | 'rpc'
+
+/** Per-group result of the latest sync run (v2.0.1 diagnostics; no host log exists on Desktop). */
+export type SyncOutcome =
+  | 'written'
+  | 'removed'
+  | 'unchanged'
+  | 'failed'
+  | 'skipped:repair'
+  | 'skipped:running'
+  | 'skipped:no-editor'
+
+export interface GroupSyncRecord {
+  /** Epoch milliseconds when the outcome was recorded. */
+  at: number
+  trigger: SyncTrigger
+  outcome: SyncOutcome
+  visible?: number
+  total?: number
+  /** Extra context, e.g. comma-separated repair reasons. */
+  detail?: string
+  /** Redacted error message for `failed`. */
+  error?: string
+}
+
 export interface GroupStateView {
   group: GroupId
   providerId: ProviderId
@@ -206,6 +232,8 @@ export interface GroupStateView {
   models: GroupModelView[]
   job: GroupJobView
   report: ConnectReportView | null
+  /** Latest live-sync outcome; null until the first sync, absent from pre-2.0.1 hosts. */
+  lastSync?: GroupSyncRecord | null
 }
 
 export interface AllStatesResult {
@@ -356,6 +384,13 @@ export function parseGroupStateView(value: unknown): GroupStateView {
   if (!Array.isArray(value.models) || !isRecord(value.job)) {
     throw new TypeError('Invalid GroupStateView models/job')
   }
+  if (
+    value.lastSync !== undefined &&
+    value.lastSync !== null &&
+    (!isRecord(value.lastSync) || typeof value.lastSync.outcome !== 'string' || typeof value.lastSync.at !== 'number')
+  ) {
+    throw new TypeError('Invalid GroupStateView.lastSync')
+  }
   return value as unknown as GroupStateView
 }
 
@@ -411,8 +446,12 @@ function directMethod(
   }
 }
 
+const allStatesCodec = strictCodec(`${PACKAGE_NAME}#AllStatesResult`, parseAllStatesResult)
+
 export const STARAPI_REMOTE_INVOCATIONS: readonly InvocationDescriptor[] = [
-  directMethod('getAllStates', undefined, strictCodec(`${PACKAGE_NAME}#AllStatesResult`, parseAllStatesResult)),
+  directMethod('getAllStates', undefined, allStatesCodec),
+  // v2.0.1: explicit visibility sync the Settings card calls after saving hiddenModels.
+  directMethod('syncVisibility', undefined, allStatesCodec),
   directMethod(
     'getGroupState',
     strictCodec(`${PACKAGE_NAME}#GroupRequest`, parseGroupRequest),

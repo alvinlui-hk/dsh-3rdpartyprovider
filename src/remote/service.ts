@@ -122,6 +122,11 @@ export class StarapiRemoteService extends TypertRemoteService {
     return this._controller.getAllStates()
   }
 
+  /** Run the hiddenModels/roots sync now and answer with fresh states (incl. per-group `lastSync`). */
+  async syncVisibility(): Promise<AllStatesResult> {
+    return this._controller.syncVisibility()
+  }
+
   async getGroupState(request: unknown): Promise<GroupStateView> {
     const parsed = parseGroupRequest(request)
     return this._controller.getGroupState(parsed.group)

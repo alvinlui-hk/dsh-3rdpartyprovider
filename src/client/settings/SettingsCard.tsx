@@ -215,6 +215,7 @@ export function ThirdPartySettingsCard({
     if (hiddenFlushingRef.current) return
     hiddenFlushingRef.current = true
     try {
+      let wrote = false
       while (aliveRef.current && !sameHiddenModels(desiredHiddenRef.current, baselineHiddenRef.current)) {
         const ns = matchedNsRef.current
         const rev = revisionRef.current
@@ -223,7 +224,22 @@ export function ThirdPartySettingsCard({
         await mutateWithRevision(ns, [{ op: 'set', path: ['hiddenModels'], value: target }], rev)
         if (!aliveRef.current) return
         baselineHiddenRef.current = target
+        wrote = true
         await loadSettings()
+      }
+      if (aliveRef.current && wrote) {
+        // v2.0.1: do not rely only on `loader/volatile-update`; sync the routes now and show the
+        // per-group `lastSync` it returns (falls back to plain states on pre-2.0.1 hosts).
+        try {
+          const res = await api.syncVisibility()
+          if (aliveRef.current) {
+            statesReqRef.current++
+            setGroups(res.groups)
+            setStatesError(null)
+          }
+        } catch (err) {
+          if (aliveRef.current) setStatus({ kind: 'error', text: formatErrorText(t, err) })
+        }
       }
       if (aliveRef.current) {
         api.notifyStatesChanged()
@@ -236,7 +252,7 @@ export function ThirdPartySettingsCard({
     } finally {
       hiddenFlushingRef.current = false
     }
-  }, [api, loadSettings, mutateWithRevision])
+  }, [api, loadSettings, mutateWithRevision, t])
 
   const applyHiddenModelsImmediate = (next: string[]) => {
     const canonical = canonicalHiddenModels(next)

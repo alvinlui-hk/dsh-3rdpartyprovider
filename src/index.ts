@@ -97,29 +97,46 @@ export function createController(
   })
 }
 
+/** Top-level config keys whose live change must re-sync the provider routes in `llm-pi-ai`. */
+export const VISIBILITY_SYNC_KEYS: ReadonlySet<string> = new Set(['hiddenModels', 'roots', 'baseURL'])
+
+/** Minimal event surface `bindVolatileSync` needs (a Cordis `Context` or a test double). */
+export interface VolatileEventSource {
+  on?: (
+    name: 'loader/volatile-update',
+    listener: (paths: readonly (readonly string[])[]) => void,
+  ) => unknown
+}
+
+/**
+ * Wire `loader/volatile-update` to the controller's debounced sync. Exported so tests drive the
+ * real listener instead of calling `syncVolatileConfig()` directly (the v2.0.0 gap).
+ */
+export function bindVolatileSync(
+  ctx: HostContextLike | VolatileEventSource,
+  controller: ThirdPartyController,
+): void {
+  const source = ctx as VolatileEventSource
+  source.on?.('loader/volatile-update', (paths) => {
+    const keys = paths.map((path) => path[0]).filter((key): key is string => typeof key === 'string')
+    if (!keys.some((key) => VISIBILITY_SYNC_KEYS.has(key))) return
+    if (keys.some((key) => key === 'roots' || key === 'baseURL')) controller.invalidateUsageCache()
+    // Deferred: this event fires inside the Settings save's `configEditor.edit`, which still
+    // holds the profile writer lock; an immediate `llm-pi-ai` write would time out on it.
+    controller.scheduleVolatileSync(undefined, 'volatile')
+  })
+}
+
 export function apply(ctx: Context, rawConfig: ThirdPartyPluginConfig = {}): ThirdPartyController {
   const controller = createController(ctx as unknown as HostContextLike, rawConfig)
 
   // Initial background sync so pre-configured `hiddenModels` / `roots` apply on startup
   // (deferred so profile boot and `llm-pi-ai` activation settle first).
-  controller.scheduleVolatileSync(1_000)
+  controller.scheduleVolatileSync(1_000, 'startup')
   ctx.effect?.(() => () => controller.dispose(), 'starapi: volatile sync timer')
 
   // Live response to `.volatile()` setting mutations from `SettingsCard`.
-  ctx.on?.('loader/volatile-update', (paths) => {
-    if (
-      paths.some(
-        (path) => path[0] === 'hiddenModels' || path[0] === 'roots' || path[0] === 'baseURL',
-      )
-    ) {
-      if (paths.some((path) => path[0] === 'roots' || path[0] === 'baseURL')) {
-        controller.invalidateUsageCache()
-      }
-      // Deferred: this event fires inside the Settings save's `configEditor.edit`, which still
-      // holds the profile writer lock; an immediate `llm-pi-ai` write would time out on it.
-      controller.scheduleVolatileSync()
-    }
-  })
+  bindVolatileSync(ctx as unknown as VolatileEventSource, controller)
 
   // Register `remote.starapi` Typert RPC gateway.
   registerStarapiRemote(ctx)

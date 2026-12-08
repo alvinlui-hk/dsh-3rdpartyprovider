@@ -151,12 +151,24 @@ export class PiAiProviderBackend implements ProviderBackend {
       await this.removeProfile(family)
       return
     }
+    let intended: string[] = []
     await this.editProviders((current) => {
       const providers = { ...(current.providers ?? {}) }
       const base = providers[family.providerId] ?? preservedBase
-      providers[family.providerId] = buildProviderProfile(family, base, root, visibleModels)
+      const built = buildProviderProfile(family, base, root, visibleModels)
+      intended = (built.models ?? []).map((m) => String(m?.id ?? ''))
+      providers[family.providerId] = built
       return { ...current, providers }
     })
+    // `configEditor.edit()` fulfils after Loader reconciliation; verify the route really changed
+    // so a silently dropped write surfaces in `lastSync` instead of vanishing.
+    const applied = (this.readProfile(family)?.models ?? []).map((m) => String(m?.id ?? ''))
+    if (applied.join('\0') !== intended.join('\0')) {
+      throw new Error(
+        `llm-pi-ai accepted the ${family.providerId} edit but the route was not applied ` +
+          `(expected ${intended.length} models, found ${applied.length})`,
+      )
+    }
   }
 
   async removeProfile(family: FamilyDefinition): Promise<boolean> {

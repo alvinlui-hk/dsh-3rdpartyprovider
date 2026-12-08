@@ -228,6 +228,39 @@ function QuickTestCard({
   )
 }
 
+/** v2.0.1: human-readable per-group `lastSync` line; `problem` marks outcomes the user must act on. */
+export function syncStatusText(
+  t: TranslateFn,
+  record: GroupStateView['lastSync'],
+): { text: string; problem: boolean } {
+  if (!record) return { text: t('models.sync.pending'), problem: false }
+  switch (record.outcome) {
+    case 'written':
+      return { text: t('models.sync.written'), problem: false }
+    case 'unchanged':
+      return { text: t('models.sync.unchanged'), problem: false }
+    case 'removed':
+      return { text: t('models.sync.removed'), problem: false }
+    case 'failed':
+      return { text: t('models.sync.failed', { error: record.error ?? '' }), problem: true }
+    case 'skipped:repair': {
+      const reasons = (record.detail ?? '')
+        .split(',')
+        .map((r) => r.trim())
+        .filter(Boolean)
+        .map((r) => t(`reason.${r}`))
+        .join(t('repair.sep'))
+      return { text: t('models.sync.skippedRepair', { reasons }), problem: true }
+    }
+    case 'skipped:running':
+      return { text: t('models.sync.skippedRunning'), problem: true }
+    case 'skipped:no-editor':
+      return { text: t('models.sync.skippedNoEditor'), problem: true }
+    default:
+      return { text: t('models.sync.pending'), problem: false }
+  }
+}
+
 export function ModelsTab({
   groups,
   hiddenModels,
@@ -295,9 +328,33 @@ export function ModelsTab({
   }
 
   const hiddenCount = items.filter((item) => !item.enabled).length
+  const syncRows = GROUP_IDS.filter((id) => groups[id]?.configured).map((id) => ({
+    id,
+    ...syncStatusText(t, groups[id]?.lastSync),
+  }))
 
   return (
     <div style={{ display: 'grid', gap: '14px' }}>
+      {syncRows.length > 0 ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="starapi-sync-status"
+          style={{ display: 'grid', gap: '2px', fontSize: '12px' }}
+        >
+          {syncRows.map((row) => (
+            <span
+              key={row.id}
+              data-sync-problem={row.problem ? 'true' : 'false'}
+              className={row.problem ? undefined : 'dpui-muted'}
+              style={row.problem ? { color: 'var(--dpui-warn, #c2410c)' } : undefined}
+            >
+              {t(`group.title.${row.id}`)} · {row.text}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
       <ModelList
         items={items}
         disabled={disabled}

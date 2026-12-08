@@ -56,6 +56,8 @@ function createFakeClientApi(initialGroups?: Partial<Record<GroupId, GroupStateV
       usagePillEnabled: pillCfg.enabled,
       usagePollMinutes: pillCfg.pollMinutes,
     }),
+    // v2.0.1: mirrors the real client's pre-2.0.1 fallback (answer with fresh states).
+    syncVisibility: async (): Promise<AllStatesResult> => api.getAllStates(),
     getGroupState: async (group) => groups[group],
     startConnect: async (group) => groups[group],
     removeGroup: async (group) => groups[group],
@@ -338,6 +340,114 @@ describe('Web Client TSX components', () => {
       api.setPillConfig({ enabled: false, pollMinutes: 5 })
     })
     expect(renderer.toJSON()).toBeNull()
+
+    await act(async () => {
+      renderer.unmount()
+    })
+  })
+
+  it('v2.0.1: calls syncVisibility after a hiddenModels toggle and shows the per-group lastSync status', async () => {
+    const claudeGroup: GroupStateView = {
+      ...makeEmptyGroup('claude'),
+      configured: true,
+      keySet: true,
+      routeReady: true,
+      models: [
+        {
+          id: 'claude-opus-4-8',
+          hideKey: modelHideKey('starapi-claude', 'claude-opus-4-8'),
+          providerId: 'starapi-claude',
+          group: 'claude',
+          efforts: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
+          maxTokens: 128_000,
+          contextWindow: 1_000_000,
+          hidden: false,
+          verified: true,
+        },
+      ],
+    }
+    const { api } = createFakeClientApi({ claude: claudeGroup })
+
+    let syncCalls = 0
+    // The real host keeps lastSync in controller memory, so later getAllStates() calls return it too.
+    // Mutating the shared group object mirrors that for the fake.
+    api.syncVisibility = async () => {
+      syncCalls += 1
+      claudeGroup.lastSync = {
+        at: Date.now(),
+        trigger: 'rpc',
+        outcome: 'failed',
+        visible: 1,
+        total: 1,
+        error: 'llm-pi-ai accepted the starapi-claude edit but the route was not applied',
+      }
+      return api.getAllStates()
+    }
+
+    let currentHidden: string[] = []
+    let revision = 1
+    let mutations = 0
+    const remote = {
+      settings: {
+        describe: async () => ({
+          ok: true,
+          value: {
+            writable: true,
+            namespaces: [
+              {
+                ns: 'include:starapi',
+                revision,
+                value: { hiddenModels: currentHidden, usagePillEnabled: true, usagePollMinutes: 5 },
+              },
+            ],
+          },
+        }),
+        mutate: async (_ns: string, ops: Array<{ op: 'set'; path: string[]; value: unknown }>) => {
+          mutations += 1
+          revision += 1
+          const hiddenOp = ops.find((o) => o.path[0] === 'hiddenModels')
+          if (hiddenOp && Array.isArray(hiddenOp.value)) currentHidden = hiddenOp.value as string[]
+          return { ok: true, value: {} }
+        },
+      },
+    }
+
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        })
+      }
+    }
+
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<ThirdPartySettingsCard remote={remote} api={api} />)
+    })
+    await settle()
+
+    const tabs = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
+    await act(async () => {
+      tabs[1]!.props.onClick()
+    })
+    expect(JSON.stringify(renderer.toJSON())).toContain('未同步')
+    expect(syncCalls).toBe(0)
+
+    const switches = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'switch')
+    await act(async () => {
+      switches[0]!.props.onClick()
+    })
+    await settle()
+
+    expect(mutations).toBe(1)
+    expect(currentHidden).toEqual(['starapi-claude/claude-opus-4-8'])
+    expect(syncCalls).toBe(1)
+
+    const text = JSON.stringify(renderer.toJSON())
+    expect(text).toContain('同步失敗')
+    expect(text).toContain('route was not applied')
+    const problems = renderer.root.findAll((node) => node.props?.['data-sync-problem'] === 'true')
+    expect(problems.length).toBeGreaterThanOrEqual(1)
 
     await act(async () => {
       renderer.unmount()

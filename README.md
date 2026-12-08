@@ -73,7 +73,7 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 
 > **注意**：v2.0 起改用 TypeScript + `rolldown` 構建，Git 倉庫唔提交 `dist/`，因此**唔支援直接貼 `github:` 或 GitHub source archive 網址安裝 v2.x**；請用下面嘅 **npm 包名** 或 **GitHub Release 附帶嘅 `.tgz` 檔案網址** 安裝。v1.3.x 嘅 tag archive 仍然可以照舊安裝。
 
-如果插件已裝舊版，請用 DSH 插件頁原地更新，唔好移除後另裝一份；package 名、插件 ID、供應商 ID 同已存 Key 都刻意保持不變。更新後請完全關閉再開 DSH 一次，等 Host 半邊載入新版本。
+如果插件已裝舊版：DSH 插件管理器暫時唔支援原地升級同一個 package（直接安裝新版會回 `already-installed`），要**先移除舊版，再安裝新版**。移除插件唔會刪除已存 Key，亦唔會刪除 `llm-pi-ai` 入面嘅供應商設定；package 名、插件 ID、供應商 ID 都刻意保持不變（Windows 由 1.3.1 升級到 2.0.0 實測：四組供應商、`displayName`、`baseURL` 同 Key 全部保留，唔使重新輸入）。唔好同時裝兩份。更新後請完全關閉再開 DSH 一次，等 Host 半邊載入新版本。
 
 ### 方法一：由 npm 安裝（推薦）
 
@@ -132,12 +132,14 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 
 **v2.0.0（Windows，2026-12-08）**：DSH `0.2.2-rc.5`，profile 以 `link:` 指向本 repo。`npm run check`（Host + Client 雙 typecheck、build、vitest）44 個測試全部通過，`dist/client.js` 冇 `node:*` import。實機確認：四組連接／模型偵測完成；喺「模型」分頁隱藏 23 個模型、重啟 DSH 後，對話模型選單只剩低揀選咗嘅模型（四組分別 2／2／4／2 個），profile 由插件自動同步寫入。
 
-**v1.3.1（macOS，2026-11-25，歷史紀錄）**：喺一部 Apple Silicon Mac 完成驗證：DSH `0.2.2-rc.5`，由指定 GitHub tag 首次安裝，插件管理器回報 `application: applied`、`warnings: []`，安裝 package 同 tag 原始碼核對一致。用戶實際確認插件名稱、圖示及設定頁四張供應商卡正常；四組連接／模型偵測完成，預設模型及其他原有供應商設定保留。Node `v26.12.1` 執行指定自動測試，47 通過、0 失敗、0 跳過。限制：該次測試冇按四張卡嘅獨立「測試」掣，卡片最終冒煙調用未驗證；context window 等部分值係程式設定或 fallback，唔應視為長上下文實測。v2.0.0 未喺 macOS 重新驗證。
+**v2.0.0 實機測試（Windows 同 Apple Silicon Mac，2026-12-08）**：兩部機下載到嘅套件 SHA-1 都同 npm 同 GitHub Release 一致。安裝、四組連接同模型偵測都正常，源碼 `npm run check` 喺 Node 22（arm64）同 Node 24 都通過。Windows 由 1.3.1 升級，設定同 Key 全部保留；macOS 路徑有空格亦冇問題，冇 Gatekeeper 或者權限彈窗。**已知問題**：喺「模型」分頁即時開關模型，`hiddenModels` 會即刻儲存，但 `llm-pi-ai` 嘅模型清單冇跟住更新，三部機都重現到。2.0.1 加咗每組同步狀態同即時同步 RPC，用嚟搵出原因，詳情見 [CHANGELOG](CHANGELOG.md)。
+
+**v1.3.1（macOS，2026-11-25，歷史紀錄）**：喺一部 Apple Silicon Mac 完成驗證：DSH `0.2.2-rc.5`，由指定 GitHub tag 首次安裝，插件管理器回報 `application: applied`、`warnings: []`，安裝 package 同 tag 原始碼核對一致。用戶實際確認插件名稱、圖示及設定頁四張供應商卡正常；四組連接／模型偵測完成，預設模型及其他原有供應商設定保留。Node `v26.12.1` 執行指定自動測試，47 通過、0 失敗、0 跳過。限制：該次測試冇按四張卡嘅獨立「測試」掣，卡片最終冒煙調用未驗證；context window 等部分值係程式設定或 fallback，唔應視為長上下文實測。v2.0.0 嘅 macOS 結果見上。
 
 ## 使用
 
 1. **供應商與 Key**：去 **設定 → 3rdPartyProvider → 供應商與 Key**，喺對應分組卡片貼上 API Key 並㩒 **連接並偵測**（如之前已存 Key 可直接㩒 **用已儲存嘅 Key 連接**）。插件會驗證 Key、逐個測試模型（大約半分鐘至一分鐘一組），然後寫入設定。如舊有手動設定有誤，卡片會提示原因並提供一鍵 **修復**；你自己加嘅 `displayName`、`headers` 之類嘅欄位會保留，其他供應商唔會郁。
-2. **模型開關與測試**：去 **模型** 分頁，可搜尋模型或點擊開關即時顯示／隱藏模型（`hiddenModels`），並用下方 **快速測試調用** 驗證路線與思考級別。隱藏一組全部模型會暫時移除該組路線，重新開返唔使再偵測。
+2. **模型開關與測試**：去 **模型** 分頁，可搜尋模型或點擊開關即時顯示／隱藏模型（`hiddenModels`），並用下方 **快速測試調用** 驗證路線與思考級別。隱藏一組全部模型會暫時移除該組路線，重新開返唔使再偵測。2.0.1 起，模型清單上面每個已連接嘅組都有一行同步狀態：灰色即係已同步；警告色即係有問題，例如「同步失敗」會附錯誤原文，「需要修復」即係嗰組未㩒 **修復** 之前，開關唔會生效。測試或者報問題時，請將呢幾行原文抄低。
 3. **對話餘額藥丸**：喺對話輸入框揀選 `StarAPI Claude`、`StarAPI Codex`、`RC Claude` 或 `RC Codex` 下嘅模型，輸入框旁會自動顯示中轉餘額藥丸，點擊可查看今日請求數與 Token 或手動刷新。
 4. **連接與高級**：如需改用鏡像域名（`roots`）、調整探測逾時、或開關餘額藥丸與刷新間隔，喺 **連接與高級** 分頁修改後㩒 **儲存高級設定** 即時生效。
 
@@ -154,14 +156,14 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 - **Key 要對應分組。** 用錯分組嘅 Key 會被拒絕，因為對方列表冇呢組嘅模型。
 - **中轉服務臨時 503 時仍可寫入預設設定**，未實測模型會標明「未驗證」同原因，服務恢復後㩒「重新偵測模型」即可。單一次 5xx 或者斷線會重試一次，唔會因為一次抖動就標「未驗證」。
 - **中轉服務本身嘅故障插件解決唔到。** `503 All compatible upstream candidates were exhausted` / `All available accounts exhausted` 係上游冇可用帳號，同設定無關；「快速測試調用」會原文顯示呢類錯誤。
-- **「關思考」只喺真係關到嘅模型先有。** 唔揀級別就係模型自己嘅預設（通常係 `medium`／`high`）。
+- **「關思考」只喺真係關到嘅模型先有。** 連接時插件會實測：Claude 用 `thinking.type=disabled`，Codex 用 `none`。中轉站拒絕嘅模型（例如 StarAPI `claude-opus-5-5`／`claude-sonnet-5-5` 會回「requires adaptive thinking」），或者表面接受但其實冇關到嘅模型（api.site `gpt-6-sol`、`gpt-6.2-sol`、`gpt-6.2-astra`，2026-12-08 起），都唔會有「關」。唔揀級別就係模型自己嘅預設（通常係 `medium`／`high`）。
 - **插件唔會自動改你嘅預設模型。** 如果你嘅 `agent-default-model` 指向一個已下架或者已隱藏嘅模型，要另外轉去一個用到嘅模型。
 - **上下文唔係中轉實測值。** Claude 按 pi-ai 目錄：4.5 代 200K，其餘 1M；Codex 用 272K fallback。
 - **RC 工具 `call_id` 限制**：`api.site` 只接受 1–64 個 `[a-zA-Z0-9_.:-]` 嘅 `call_id`；目前方案 A 沿用 DSH `llm-pi-ai`，暫未能喺插件層改寫工具 ID（架構已預留 `ProviderBackend` 擴展介面供日後獨立 Adapter 方案使用）。
 
 ## 私隱與安全
 
-- API Key 只存入 DSH 本機憑證庫（`$DSH_HOME/.credentials.yaml`）嘅 `STARAPI_CLAUDE_API_KEY` / `STARAPI_CODEX_API_KEY` / `RC_CLAUDE_API_KEY` / `RC_CODEX_API_KEY`，絕不寫入 `cordis.patch.yml`、不回傳前端、寫入日誌與測試輸出前均經過脫敏。
+- API Key 只存入 DSH 本機憑證庫（`$DSH_HOME/.credentials.yaml`）嘅 `STARAPI_CLAUDE_API_KEY` / `STARAPI_CODEX_API_KEY` / `RC_CLAUDE_API_KEY` / `RC_CODEX_API_KEY`，絕不寫入 `cordis.patch.yml`、不回傳前端、寫入日誌與測試輸出前均經過脫敏。呢個憑證檔由 DSH 核心管理，內容係**明文**，插件冇另外加密（macOS 實測權限係 `600`，即係只有你自己個帳戶讀到）。請唔好將 `$DSH_HOME` 同步去雲端硬碟，亦唔好加入版本控制。
 - 插件只會向你設定嘅中轉位址發請求：`/v1/models`、`/v1/messages`、`/v1/responses`、`/v1/usage`。預設 StarAPI 用 `https://www.starapi.io`，RC 用 `https://api.site`。
 - 前後端通訊經 DSH `TypertRemoteService`（`remote.starapi`）受宿主登入同來源檢查保護；未登入或者頁面來源被拒絕（HTTP 401／403）時，設定頁會提示重新整理頁面或重開 DSH。中轉站自己拒絕 Key 會另外顯示「唔接受呢條 Key」，兩者唔會混淆。
 

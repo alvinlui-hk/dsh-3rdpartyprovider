@@ -60,7 +60,12 @@ describe('RC Codex "off" is offered only when `none` was echoed back', () => {
 
   it('flags a stale profile that still offers off on a fake-off model for repair', () => {
     // Simulate a legacy profile written before 2026-12-08, when gpt-6-sol still honoured `none`.
-    const stale = buildRcCodexEntry(probe({ id: 'gpt-6-sol', xhigh: true, max: true, off: true }))
+    // v2.0.1: connect no longer writes `off` for fake-off models, so build the legacy entry by hand.
+    const built = buildRcCodexEntry(probe({ id: 'gpt-6-sol', xhigh: true, max: true, off: true }))
+    const stale = {
+      ...built,
+      reasoningEfforts: { off: 'none', ...(built.reasoningEfforts as Record<string, string | null>) },
+    }
     const healthy = buildRcCodexEntry(probe({ id: 'gpt-5.6-sol', xhigh: true, max: true, off: true }))
     const profile = { api: 'openai-responses', models: [stale] } as unknown as Profile
     const clean = { api: 'openai-responses', models: [healthy] } as unknown as Profile

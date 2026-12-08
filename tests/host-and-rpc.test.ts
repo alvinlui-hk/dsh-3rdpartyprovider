@@ -275,8 +275,9 @@ describe('Pure helpers & classifiers', () => {
     expect(Object.keys(unprobedRc.reasoningEfforts)).toEqual(['low', 'medium', 'high'])
     expect(buildRcEntry({ id: 'claude-opus-4.5', state: 'unknown' }).contextWindow).toBe(200_000)
 
+    // v2.0.1: gpt-6-sol became fake-off on 2026-12-08, so the real-off example is gpt-5.6-sol.
     const rcCodexReal = buildRcCodexEntry({
-      id: 'gpt-6-sol',
+      id: 'gpt-5.6-sol',
       state: 'ok',
       off: true,
       xhigh: true,
@@ -284,6 +285,16 @@ describe('Pure helpers & classifiers', () => {
       cap: 128_000,
     })
     expect(rcCodexReal.reasoningEfforts.off).toBe('none')
+    // A fake-off model never gets `off`, even when the relay echoes `none`.
+    const rcCodexFake = buildRcCodexEntry({
+      id: 'gpt-6-sol',
+      state: 'ok',
+      off: true,
+      xhigh: true,
+      max: true,
+      cap: 128_000,
+    })
+    expect(Object.hasOwn(rcCodexFake.reasoningEfforts, 'off')).toBe(false)
 
     expect(claudeRepairReasons({ api: 'openai-responses' })).toEqual(['protocol'])
     expect(claudeRepairReasons({ api: 'anthropic-messages', compat: {} })).toEqual(['adaptive'])
@@ -394,7 +405,8 @@ describe('Live probing across all 4 relay groups', () => {
     expect(rcCodex.job.phase).toBe('done')
     expect(rcCodex.report?.skipped).toEqual(['codex-auto-review'])
     const byId = Object.fromEntries((h.provider('rc-codex')?.models ?? []).map((m) => [m.id!, m]))
-    expect(byId['gpt-6-sol']?.reasoningEfforts && 'off' in (byId['gpt-6-sol'].reasoningEfforts as object)).toBe(true)
+    // v2.0.1: gpt-6-sol is fake-off in KNOWN_RC_CODEX, so connect must not offer off even when the relay echoes none.
+    expect(byId['gpt-6-sol']?.reasoningEfforts && 'off' in (byId['gpt-6-sol'].reasoningEfforts as object)).toBe(false)
     expect(byId['gpt-6.1-sol']?.reasoningEfforts && 'off' in (byId['gpt-6.1-sol'].reasoningEfforts as object)).toBe(false)
     expect(byId['gpt-6.1-terra']?.reasoningEfforts && 'max' in (byId['gpt-6.1-terra'].reasoningEfforts as object)).toBe(false)
   })
@@ -613,6 +625,7 @@ describe('v2.0.0 new features: hiddenModels, CatalogStore persistence, ProviderB
   it('validates Typert RPC codecs, coded errors, settings namespace matching, and HMR retry', async () => {
     expect(STARAPI_REMOTE_INVOCATIONS.map((d) => d.method)).toEqual([
       'getAllStates',
+      'syncVisibility',
       'getGroupState',
       'startConnect',
       'removeGroup',

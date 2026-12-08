@@ -16,7 +16,10 @@ import type {
   GroupJobView,
   GroupModelView,
   GroupStateView,
+  GroupSyncRecord,
   ReadUsageRequest,
+  SyncOutcome,
+  SyncTrigger,
   TestModelRequest,
   TestModelResult,
   UsageSnapshot,
@@ -45,6 +48,17 @@ export const USAGE_CACHE_MS = 60_000
  */
 export const VOLATILE_SYNC_DELAY_MS = 400
 export const TEST_TIMEOUT_MS = 120_000
+/** Cap for error text kept in `lastSync` (it is shown in the Settings card). */
+export const SYNC_ERROR_MAX_CHARS = 500
+
+const SECRET_PATTERN = /sk-[A-Za-z0-9_-]{6,}/g
+
+/** Belt-and-braces scrub on top of `redact()` before an error reaches `lastSync`. */
+function syncErrorText(error: unknown): string {
+  return String(redact(error)).replace(SECRET_PATTERN, 'sk-[REDACTED]').slice(0, SYNC_ERROR_MAX_CHARS)
+}
+
+type SyncRecordExtra = Partial<Pick<GroupSyncRecord, 'visible' | 'total' | 'detail' | 'error'>>
 
 const idleJob = (): GroupJobView => ({
   running: false,
@@ -86,6 +100,8 @@ export class ThirdPartyController {
   private readonly _usageCache = new Map<GatewayId, UsageCacheEntry>()
   private _syncTail: Promise<void> = Promise.resolve()
   private _syncTimer: ReturnType<typeof setTimeout> | undefined
+  private _syncTrigger: SyncTrigger = 'volatile'
+  private readonly _lastSync: Partial<Record<GroupId, GroupSyncRecord>> = {}
 
   constructor(options: ControllerOptions) {
     this._ctx = options.ctx
@@ -170,7 +186,12 @@ export class ThirdPartyController {
       models,
       job: { ...this._jobs[group] },
       report,
+      lastSync: this._lastSync[group] ?? null,
     }
+  }
+
+  private recordSync(group: GroupId, trigger: SyncTrigger, outcome: SyncOutcome, extra: SyncRecordExtra = {}): void {
+    this._lastSync[group] = { at: Date.now(), trigger, outcome, ...extra }
   }
 
   async getAllStates(): Promise<AllStatesResult> {
@@ -300,12 +321,19 @@ export class ThirdPartyController {
    * Synchronize live `.volatile()` changes (`hiddenModels`, `roots`, `baseURL`)
    * into configured provider profiles without re-probing.
    */
-  syncVolatileConfig(): Promise<void> {
+  syncVolatileConfig(trigger: SyncTrigger = 'volatile'): Promise<void> {
     const run = this._syncTail.then(async () => {
-      if (!this._backend.canEdit()) return
+      const editable = this._backend.canEdit()
       const hidden = this.hiddenSet()
       for (const id of GROUP_IDS) {
-        if (this._jobs[id].running) continue
+        if (!editable) {
+          this.recordSync(id, trigger, 'skipped:no-editor', { detail: 'configEditor unavailable' })
+          continue
+        }
+        if (this._jobs[id].running) {
+          this.recordSync(id, trigger, 'skipped:running')
+          continue
+        }
         const family = FAMILIES[id]
         const liveProfile = this._backend.readProfile(family)
         if (liveProfile) {
@@ -315,8 +343,14 @@ export class ThirdPartyController {
         const saved = this._catalog.get(id)
         if (!liveProfile && (!saved || saved.models.length === 0)) continue
 
-        // Skip touching unmigrated broken hand-made profiles until user explicitly clicks Repair.
-        if (liveProfile && family.repairReasons(liveProfile).length > 0) continue
+        // Skip touching unmigrated broken hand-made profiles until user explicitly clicks Repair,
+        // but record why so the Models tab can say hiddenModels is not applied to this group.
+        const repairReasons = liveProfile ? family.repairReasons(liveProfile) : []
+        if (repairReasons.length > 0) {
+          this.recordSync(id, trigger, 'skipped:repair', { detail: repairReasons.join(',') })
+          this._ctx.logger?.info?.(`starapi: ${id} sync skipped; needs repair (${repairReasons.join(', ')})`)
+          continue
+        }
 
         const visible = allModels.filter(
           (m): m is StoredModelLike & { id: string } =>
@@ -327,19 +361,29 @@ export class ThirdPartyController {
         const currentIds = (liveProfile?.models ?? []).map((m) => m.id).join('\0')
         const nextIds = visible.map((m) => m.id).join('\0')
 
+        const counts = { visible: visible.length, total: allModels.length }
+
         // Per-group isolation: one failing route must not block the other three.
         try {
           if (visible.length === 0) {
             if (liveProfile !== undefined) {
               await this._backend.removeProfile(family)
+              this.recordSync(id, trigger, 'removed', counts)
               this._ctx.logger?.info?.(`starapi: ${id} all models hidden; route removed from llm-pi-ai`)
+            } else {
+              this.recordSync(id, trigger, 'unchanged', counts)
             }
           } else if (liveProfile === undefined || currentIds !== nextIds || liveProfile.baseURL !== expectedBaseUrl) {
             await this._backend.writeModels(family, root, visible, saved?.preservedProfile)
+            this.recordSync(id, trigger, 'written', counts)
             this._ctx.logger?.info?.(`starapi: ${id} synced ${visible.length}/${allModels.length} visible models`)
+          } else {
+            this.recordSync(id, trigger, 'unchanged', counts)
           }
         } catch (error) {
-          this._ctx.logger?.warn?.(`starapi: ${id} hiddenModels sync failed: ${redact(error)}`)
+          const message = syncErrorText(error)
+          this.recordSync(id, trigger, 'failed', { ...counts, error: message })
+          this._ctx.logger?.warn?.(`starapi: ${id} hiddenModels sync failed: ${message}`)
         }
       }
     }).catch((error) => {
@@ -350,12 +394,27 @@ export class ThirdPartyController {
   }
 
   /** Debounced `syncVolatileConfig()`; see {@link VOLATILE_SYNC_DELAY_MS}. */
-  scheduleVolatileSync(delayMs: number = VOLATILE_SYNC_DELAY_MS): void {
+  scheduleVolatileSync(delayMs: number = VOLATILE_SYNC_DELAY_MS, trigger: SyncTrigger = 'volatile'): void {
     if (this._syncTimer !== undefined) clearTimeout(this._syncTimer)
+    // Coalesced bursts keep the latest trigger.
+    this._syncTrigger = trigger
     this._syncTimer = setTimeout(() => {
       this._syncTimer = undefined
-      void this.syncVolatileConfig()
+      void this.syncVolatileConfig(this._syncTrigger)
     }, delayMs)
+  }
+
+  /**
+   * Explicit sync the Settings card calls right after saving `hiddenModels`, so visibility no
+   * longer depends only on `loader/volatile-update`. Cancels any pending debounced run.
+   */
+  async syncVisibility(): Promise<AllStatesResult> {
+    if (this._syncTimer !== undefined) {
+      clearTimeout(this._syncTimer)
+      this._syncTimer = undefined
+    }
+    await this.syncVolatileConfig('rpc')
+    return this.getAllStates()
   }
 
   /** Cancel any pending debounced sync (plugin dispose). */
