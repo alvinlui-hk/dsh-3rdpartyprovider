@@ -638,20 +638,77 @@ export function planSupports(groupId: string, modelId: string): boolean {
  *   level even though the vendor page lists only five.
  */
 export const VERIFIED_EFFORTS: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, string>>>>>> = {
+  // Qwen Token Plan: accepted sets were enumerated by the API itself (a bogus value makes it reply
+  // "'reasoning_effort' must be one of: …"), so these are per-model facts, not vendor prose:
+  //   • qwen3.7-* / qwen3.6-flash stop at `xhigh` (no `max`);
+  //   • glm-5.4 / glm-5.3 accept only low/high/max and reject `none`;
+  //   • deepseek-v4-pro rejects `none`; deepseek-v4.1-flash* additionally accept `ultra`.
+  // Keys are DSH effort levels; values are what the API expects. Qwen's `none` is therefore keyed
+  // `off` (same convention as the Grok catalogue), and `ultra` is not exposed because DSH's picker
+  // has no level above `max` — `max` remains available for those models.
+  // `off` (an alias qwen4-max lists) is not exposed; DSH models "off" as `off`.
+  'qwen-plan': {
+    'qwen4-max': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'qwen3.8-max': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'qwen3.8-flash': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'qwen3.7-max': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
+    'qwen3.7-plus': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
+    'qwen3.6-flash': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
+    'glm-5.4': { low: 'low', high: 'high', max: 'max' },
+    'glm-5.3': { low: 'low', high: 'high', max: 'max' },
+    'glm-5.2': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'deepseek-v4-pro': { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'deepseek-v4-pro-0813': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'deepseek-v4-flash-0731': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'deepseek-v4.1-flash': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'deepseek-v4.1-flash-1017': { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+  },
+  // Z.ai measured by thinking-block / reasoning-token behaviour (see note above).
   zai: {
     'glm-5.4': { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' },
     'glm-5.3': { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' },
     'glm-5.3-flash': { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' },
   },
+  // MiniMax: `none` → HTTP 400; the other six all think, tokens rising low → max.
   minimax: {
     'MiniMax-M4': { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
     'MiniMax-M3.1-Flash': { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
   },
 }
 
-function effortsOf(groupId: 'zai' | 'minimax', id: string): StoredModelLike['reasoningEfforts'] {
+function effortsOf(groupId: string, id: string): StoredModelLike['reasoningEfforts'] {
   const ladder = VERIFIED_EFFORTS[groupId]?.[id] ?? {}
   return { ...ladder } as unknown as StoredModelLike['reasoningEfforts']
+}
+
+/**
+ * Qwen Token Plan specs. Context and max output are from each model's QwenCloud page
+ * (https://www.qwencloud.com/models/<id>, read 2026-12-09: all 1M context; 128K output for
+ * Qwen3.8/GLM, 64K for qwen3.6-flash, 384K for DeepSeek). Image support was measured by sending a
+ * 1x1 PNG: "image … too small" means vision is supported, "Unexpected item type"/"only supports
+ * text modality" means it is not. Display names are the plan's own labels.
+ */
+const QWEN_SPECS: Readonly<Record<string, StoredModelLike>> = {
+  'qwen4-max': { name: 'Qwen4-Max', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'] },
+  'qwen3.8-max': { name: 'Qwen3.8 Max', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'] },
+  'qwen3.8-flash': { name: 'Qwen3.8 Flash', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'] },
+  'qwen3.7-max': { name: 'Qwen3.7 Max', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text'] },
+  'qwen3.7-plus': { name: 'Qwen3.7 Plus', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'] },
+  'qwen3.6-flash': { name: 'Qwen3.6 Flash', contextWindow: 1_000_000, maxTokens: 65_536, input: ['text', 'image'] },
+  'glm-5.4': { name: 'GLM-5.4', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'] },
+  'glm-5.3': { name: 'GLM-5.3', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text'] },
+  'glm-5.2': { name: 'GLM-5.2', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text'] },
+  'deepseek-v4-pro': { name: 'DeepSeek V4 Pro', contextWindow: 1_000_000, maxTokens: 393_216, input: ['text'] },
+  'deepseek-v4-pro-0813': { name: 'DeepSeek V4 Pro 0813', contextWindow: 1_000_000, maxTokens: 393_216, input: ['text'] },
+  'deepseek-v4-flash-0731': { name: 'DeepSeek V4 Flash 0731', contextWindow: 1_000_000, maxTokens: 393_216, input: ['text'] },
+  'deepseek-v4.1-flash': { name: 'DeepSeek V4.1 Flash', contextWindow: 1_000_000, maxTokens: 393_216, input: ['text', 'image'] },
+  'deepseek-v4.1-flash-1017': { name: 'DeepSeek V4.1 Flash 1017', contextWindow: 1_000_000, maxTokens: 393_216, input: ['text', 'image'] },
+}
+
+function withEfforts(groupId: string, specs: Readonly<Record<string, StoredModelLike>>): Readonly<Record<string, StoredModelLike>> {
+  return Object.fromEntries(
+    Object.entries(specs).map(([id, spec]) => [id, { ...spec, reasoningEfforts: effortsOf(groupId, id) }]),
+  )
 }
 
 /**
@@ -668,6 +725,7 @@ function effortsOf(groupId: 'zai' | 'minimax', id: string): StoredModelLike['rea
  * touched — that is the same append-only promise the scan itself keeps.
  */
 export const VERIFIED_MODEL_SPECS: Readonly<Record<string, Readonly<Record<string, StoredModelLike>>>> = {
+  'qwen-plan': withEfforts('qwen-plan', QWEN_SPECS),
   minimax: {
     'MiniMax-M4': { name: 'MiniMax-M4', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'], reasoningEfforts: effortsOf('minimax', 'MiniMax-M4') },
     'MiniMax-M3.1-Flash': { name: 'MiniMax-M3.1-Flash', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'], reasoningEfforts: effortsOf('minimax', 'MiniMax-M3.1-Flash') },

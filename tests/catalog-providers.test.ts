@@ -16,7 +16,7 @@ import {
   scanCatalogModels,
   unsupportedConfiguredIds,
 } from '../src/core/catalog-providers.js'
-import { buildProviderProfile, FAMILIES, rootFor } from '../src/core/families.js'
+import { buildProviderProfile, FAMILIES, PLAN_SUPPORTED_MODELS, rootFor, VERIFIED_EFFORTS, VERIFIED_MODEL_SPECS } from '../src/core/families.js'
 import type { StoredProviderProfile } from '../src/core/families.js'
 import { createController } from '../src/index.js'
 import type { HostContextLike } from '../src/core/backend.js'
@@ -150,6 +150,83 @@ describe('live scan filters non-chat models', () => {
   })
 })
 
+describe('verified specs cover the whole plan and use only DSH effort keys', () => {
+  const ALL_EFFORT_KEYS = new Set<string>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+  it('has a spec for every chat model each plan includes', () => {
+    for (const [groupId, ids] of Object.entries(PLAN_SUPPORTED_MODELS)) {
+      const specs = Object.keys(VERIFIED_MODEL_SPECS[groupId] ?? {})
+      const missing = [...ids].filter((id) => !specs.includes(id))
+      expect(missing, `${groupId} models without a verified spec`).toEqual([])
+    }
+  })
+
+  it('only ever emits DSH effort keys (no `none`, no `ultra`)', () => {
+    for (const [groupId, table] of Object.entries(VERIFIED_EFFORTS)) {
+      for (const [id, ladder] of Object.entries(table)) {
+        for (const key of Object.keys(ladder)) {
+          expect(ALL_EFFORT_KEYS.has(key), `${groupId}/${id} emits non-DSH effort key "${key}"`).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('records the API-enumerated Qwen differences verbatim', () => {
+    const q = VERIFIED_EFFORTS['qwen-plan']!
+    // Stops at xhigh: the API rejects `max` for these.
+    expect(Object.keys(q['qwen3.7-max']!)).not.toContain('max')
+    expect(Object.keys(q['qwen3.6-flash']!)).not.toContain('max')
+    // glm-5.4/5.3 on the Qwen plan reject `none`; only low/high/max.
+    expect(Object.keys(q['glm-5.4']!)).toEqual(['low', 'high', 'max'])
+    // deepseek-v4-pro rejects `none`.
+    expect(Object.keys(q['deepseek-v4-pro']!)).not.toContain('off')
+    // `none` is keyed as DSH's `off` but sent to the API as "none".
+    expect(q['qwen4-max']!.off).toBe('none')
+    // `ultra` exists on v4.1-flash but is deliberately not exposed (no DSH level above max).
+    expect(q['deepseek-v4.1-flash']!).not.toHaveProperty('ultra')
+    expect(q['deepseek-v4.1-flash']!.max).toBe('max')
+  })
+
+  it('gives qwen3.6-flash its smaller 64K output cap and keeps text-only models text-only', () => {
+    const specs = VERIFIED_MODEL_SPECS['qwen-plan']!
+    expect(specs['qwen3.6-flash']!.maxTokens).toBe(65_536)
+    expect(specs['qwen3.8-max']!.maxTokens).toBe(131_072)
+    expect(specs['deepseek-v4.1-flash-1017']!.maxTokens).toBe(393_216)
+    // Measured by sending a 1x1 PNG: these three refused image content.
+    expect(specs['qwen3.7-max']!.input).toEqual(['text'])
+    expect(specs['glm-5.3']!.input).toEqual(['text'])
+    expect(specs['glm-5.2']!.input).toEqual(['text'])
+    expect(specs['qwen3.7-plus']!.input).toEqual(['text', 'image'])
+  })
+
+  it('appends a fully described qwen3.7-max (no max level) on scan', () => {
+    const plan = planCatalogModels(FAMILIES['qwen-plan'], { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY' }, ['qwen3.7-max'])
+    expect(plan.value[0]).toEqual({
+      id: 'qwen3.7-max',
+      name: 'Qwen3.7 Max',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text'],
+      reasoningEfforts: { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
+    })
+  })
+
+  it('never overrides the hand-tuned qwen4-max ladder with the verified one', async () => {
+    const h = harness({
+      'qwen-plan': { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY', models: [TUNED_QWEN4![0]!, { id: 'qwen3.7-max' }] },
+    }, QWEN_LIVE, { QWEN_TOKEN_PLAN_API_KEY: 'K' })
+    // Only the bare row is fillable; the tuned entry is not counted.
+    expect((await h.controller.getGroupState('qwen-plan')).specFillPending).toBe(1)
+    const after = await h.controller.fillCatalogSpecs('qwen-plan')
+    // The user's six-level ladder (minimal→low … max→xhigh) is intact, exactly as authored.
+    expect(after.models[0]).toMatchObject({ id: 'qwen4-max', maxTokens: 131_072 })
+    expect(h.providers()['qwen-token-plan']!.models![0]).toEqual(TUNED_QWEN4![0])
+    // The bare row got the full verified spec.
+    expect(after.models[1]!.efforts).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+    await h.controller.disposeAsync()
+  })
+})
+
 describe('append-only merge protects hand-tuned settings', () => {
   it('keeps the tuned qwen4-max object identical and appends only missing IDs as bare {id}', () => {
     const profile: StoredProviderProfile = { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY', models: TUNED_QWEN4 }
@@ -160,8 +237,12 @@ describe('append-only merge protects hand-tuned settings', () => {
     // Existing entry is carried through by reference — untouched.
     expect(plan.value[0]).toBe(TUNED_QWEN4![0])
     expect(JSON.stringify(plan.value.slice(0, 1))).toBe(before)
-    // New entries carry NO guessed metadata.
-    expect(plan.value.slice(1)).toEqual([{ id: 'qwen3.8-max' }, { id: 'glm-5.4' }])
+    // New entries get their verified spec (never guessed); the tuned entry above is still by reference.
+    expect(plan.value.slice(1)).toEqual([
+      { ...VERIFIED_MODEL_SPECS['qwen-plan']!['qwen3.8-max'], id: 'qwen3.8-max' },
+      { ...VERIFIED_MODEL_SPECS['qwen-plan']!['glm-5.4'], id: 'glm-5.4' },
+    ])
+    expect(plan.value[1]).toMatchObject({ id: 'qwen3.8-max', contextWindow: 1_000_000, maxTokens: 131_072 })
   })
 
   it('is a no-op when everything is already configured', () => {
@@ -202,8 +283,9 @@ describe('append-only merge protects hand-tuned settings', () => {
   })
 
   it('leaves a model with no verified spec as a bare {id} (never guessed)', () => {
-    const plan = planCatalogModels(FAMILIES['qwen-plan'], { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY' }, ['qwen3.7-max'])
-    expect(plan.value).toEqual([{ id: 'qwen3.7-max' }])
+    // `auto` is on the plan list but is a router, and no pi-ai row describes it; nothing is invented.
+    const plan = planCatalogModels(FAMILIES['qwen-plan'], { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY' }, ['some-unverified-model'])
+    expect(plan.value).toEqual([{ id: 'some-unverified-model' }])
   })
 })
 
@@ -241,7 +323,12 @@ describe('buildProviderProfile for catalog-key touches only models', () => {
 })
 
 function harness(initial: Record<string, StoredProviderProfile>, live: unknown, keys: Record<string, string> = {}) {
-  let entry = { options: { id: 'llm-pi-ai', config: { providers: structuredClone(initial) } } }
+  // The route is keyed by provider id (`qwen-token-plan`), which differs from the group id (`qwen-plan`).
+  const routed: Record<string, StoredProviderProfile> = {}
+  for (const [groupId, profile] of Object.entries(initial)) {
+    routed[(FAMILIES as Record<string, { providerId: string }>)[groupId]?.providerId ?? groupId] = profile
+  }
+  let entry = { options: { id: 'llm-pi-ai', config: { providers: structuredClone(routed) } } }
   const writes: string[] = []
   const ctx = {
     logger: { info: () => {}, warn: () => {} },
@@ -426,12 +513,13 @@ describe('plan allowlist and explicit pruning', () => {
   })
 
   it('does not fill a model that has no verified spec', async () => {
-    const h = harness({ 'qwen-plan': { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY', models: [{ id: 'qwen3.7-max' }] } },
+    // A vendor could add a model tomorrow; until it is measured, it stays bare and is never guessed.
+    const h = harness({ 'qwen-plan': { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY', models: [{ id: 'qwen9-future' }] } },
       QWEN_LIVE, { QWEN_TOKEN_PLAN_API_KEY: 'K' })
     expect((await h.controller.getGroupState('qwen-plan')).specFillPending).toBe(0)
     await h.controller.fillCatalogSpecs('qwen-plan')
     expect(h.writes).toEqual([])
-    expect(h.providers()['qwen-plan']!.models!).toEqual([{ id: 'qwen3.7-max' }])
+    expect(h.providers()['qwen-token-plan']!.models!).toEqual([{ id: 'qwen9-future' }])
     await h.controller.disposeAsync()
   })
 
