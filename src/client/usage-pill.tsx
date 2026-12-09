@@ -329,6 +329,37 @@ export function ThirdPartyUsagePill({
 
   if (!activeGroup || !activeMeta || !pillCfg.enabled) return null
 
+  // Built-in catalog providers report coding-plan quota; the host adapts it into `subscription`.
+  const isPlan = gateway === 'qwen' || gateway === 'zai' || gateway === 'minimax'
+  if (isPlan) {
+    const plan = (data?.subscription ?? null) as Record<string, unknown> | null
+    const pick = (...keys: string[]): number | undefined => {
+      for (const k of keys) {
+        const n = Number(plan?.[k])
+        if (Number.isFinite(n)) return n
+      }
+      return undefined
+    }
+    const used = pick('monthPercent', 'sessionPercent', 'fiveHourPercent', 'weekPercent')
+    const planFailed = data?.status === 'error' || !plan
+    const label = typeof plan?.plan === 'string' ? plan.plan : activeMeta.relayLabel
+    const text = planFailed ? t('usage.failed') : !data ? t('usage.loading') : used === undefined ? t('usage.unknown') : `${used}%`
+    const planTone: Tone = !data ? 'idle' : planFailed ? 'error' : used === undefined ? 'default' : resolveQuotaTone(used)
+    return (
+      <ComposerQuotaPill
+        className="thirdparty-usage-pill"
+        label={label}
+        value={text}
+        tone={planTone}
+        refreshing={refreshing}
+        ariaLabel={`${label} ${text}`}
+        onRefresh={() => { void loadRef.current?.(true) }}
+        refreshLabel={t('usage.refresh')}
+        data-testid="thirdparty-plan-pill"
+      />
+    )
+  }
+
   const isSubscription = gateway === 'xai'
   const sub = data?.subscription ?? null
   const relayName = isSubscription ? (sub?.plan || 'Grok') : activeMeta.relayLabel

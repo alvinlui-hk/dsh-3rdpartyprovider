@@ -4,16 +4,20 @@
  */
 import {
   AGY_PROVIDER_ID,
+  CATALOG_GROUP_IDS,
   canonicalHiddenModels,
   GROUP_IDS,
   GROUP_META,
+  isCatalogGroupId,
   modelHideKey,
 } from '../shared/rpc-contract.js'
 import type { AntigravityHostController } from '../antigravity/host.js'
 import type {
   AllStatesResult,
+  CatalogGroupId,
   ConnectReportView,
   GatewayId,
+  GrokSubscriptionUsageView,
   GrokOauthNoticeView,
   GrokOauthStateView,
   GrokOauthStatus,
@@ -615,6 +619,40 @@ export class ThirdPartyController {
   }
 
   /**
+   * Adapt a coding-plan quota read into the shared `UsageSnapshot` the composer pill consumes.
+   * `balance` carries the remaining percentage of the tightest window so the existing pill tone
+   * logic works unchanged; the raw plan payload rides along in `subscription` for the popover.
+   */
+  private async readPlanUsage(group: CatalogGroupId, force: boolean): Promise<UsageSnapshot> {
+    const family = FAMILIES[group]
+    const provider = group === 'qwen-plan' ? 'qwen' : group === 'zai' ? 'zai' : 'minimax'
+    const view = await this.plans.readUsage(provider, force)
+    const usage = (view.usage ?? {}) as Record<string, unknown>
+    const percents = [
+      usage.monthPercent, usage.fiveHourPercent, usage.weekPercent,
+      usage.sessionPercent,
+    ].map((v) => Number(v)).filter((v) => Number.isFinite(v))
+    const worst = percents.length > 0 ? Math.max(...percents) : undefined
+    const base = {
+      gateway: family.gateway,
+      group: family.id,
+      updatedAt: new Date(view.fetchedAt).toISOString(),
+      balance: worst === undefined ? null : Math.max(0, 100 - worst),
+      unit: worst === undefined ? null : '%',
+      todayRequests: null,
+      todayTokens: null,
+    }
+    if (view.error || !view.usage) {
+      return {
+        ...base,
+        status: 'error',
+        error: { code: view.error ?? 'PLAN_NO_USAGE', detail: view.error ?? 'no quota returned' },
+      }
+    }
+    return { ...base, status: 'ok', subscription: usage as unknown as GrokSubscriptionUsageView }
+  }
+
+  /**
    * Remove configured models the subscription plan does not include. Explicit and opt-in: the
    * caller passes the exact IDs it showed the user, and anything not in that list is preserved
    * byte-for-byte. Never touches `apiKeyEnv`, `compat`, `modelOverrides` or any other profile field.
@@ -919,6 +957,16 @@ export class ThirdPartyController {
   async readUsage(req?: ReadUsageRequest): Promise<UsageSnapshot> {
     if (req?.gateway === 'xai' || req?.group === 'grok-xai') {
       return this.readGrokUsage(req?.force === true)
+    }
+    // Built-in catalog providers report subscription quota, not a relay balance. Reuse the merged
+    // coding-plan readers so the composer pill works without any client-side special case.
+    const planGroup = req?.group && isCatalogGroupId(req.group)
+      ? req.group
+      : req?.gateway === 'qwen' || req?.gateway === 'zai' || req?.gateway === 'minimax'
+        ? (CATALOG_GROUP_IDS.find((id) => FAMILIES[id].gateway === req.gateway) ?? undefined)
+        : undefined
+    if (planGroup) {
+      return this.readPlanUsage(planGroup, req?.force === true)
     }
     const resolved = await this.resolveGroupForUsage(req)
     const { family, key } = resolved
