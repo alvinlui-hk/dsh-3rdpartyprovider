@@ -156,6 +156,11 @@ export class StarapiRemoteService extends TypertRemoteService {
     return this._controller.pruneCatalogModels(parsed.group, parsed.ids)
   }
 
+  async fillCatalogSpecs(request: unknown): Promise<GroupStateView> {
+    const parsed = parseGroupRequest(request)
+    return this._controller.fillCatalogSpecs(parsed.group)
+  }
+
   async planUsage(request?: unknown): Promise<unknown> {
     const parsed = parsePlanUsageRequest(request)
     const plans = this._controller.plans

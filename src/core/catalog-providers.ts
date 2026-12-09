@@ -13,7 +13,7 @@
  * pi-ai keeps resolving their native metadata from its own catalog.
  */
 import { StarapiError } from './errors.js'
-import { planSupports } from './families.js'
+import { applyVerifiedSpecs, isBareModelEntry, planSupports } from './families.js'
 import type { FamilyDefinition, StoredModelLike, StoredProviderProfile } from './families.js'
 
 export const CATALOG_LIST_TIMEOUT_MS = 25_000
@@ -143,6 +143,7 @@ export interface CatalogMergePlan {
  * `contextWindow` or `maxTokens` that a scan must never overwrite.
  */
 export function planCatalogModels(
+  family: FamilyDefinition,
   profile: StoredProviderProfile | undefined,
   scannedIds: readonly string[],
 ): CatalogMergePlan {
@@ -158,11 +159,32 @@ export function planCatalogModels(
     existing.map((m) => (typeof m?.id === 'string' ? m.id : '')).filter((id) => id.length > 0),
   )
   const added: string[] = []
+  const appended: StoredModelLike[] = []
   for (const id of scannedIds) {
     if (configured.has(id)) continue
     configured.add(id)
     added.push(id)
+    appended.push({ id })
   }
+  // New rows get vendor-verified specs where we have them; otherwise they stay bare `{ id }`.
+  const withSpecs = applyVerifiedSpecs(family.id, appended)
   // Existing objects are passed through by reference so their bytes cannot change.
-  return { added, value: [...existing, ...added.map((id) => ({ id }))] }
+  return { added, value: [...existing, ...withSpecs.models] }
+}
+
+/**
+ * Bare `{ id }` rows already on the route that now have a vendor-verified spec. Fill only those;
+ * anything the user authored (or that pi-ai already describes) is returned by reference.
+ */
+export function planSpecFill(
+  family: FamilyDefinition,
+  profile: StoredProviderProfile | undefined,
+): { value: StoredModelLike[]; filled: string[] } {
+  const raw = Array.isArray(profile?.models) ? profile!.models! : []
+  const candidates = raw.filter((m) => isBareModelEntry(m))
+  if (candidates.length === 0) return { value: [...raw], filled: [] }
+  const { models, filled } = applyVerifiedSpecs(family.id, candidates)
+  if (filled.length === 0) return { value: [...raw], filled: [] }
+  const replaced = new Map(candidates.map((m, i) => [m, models[i]!]))
+  return { value: raw.map((m) => replaced.get(m) ?? m), filled }
 }

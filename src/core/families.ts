@@ -621,6 +621,91 @@ export function planSupports(groupId: string, modelId: string): boolean {
   const allow = PLAN_SUPPORTED_MODELS[groupId]
   return allow === undefined || allow.has(modelId)
 }
+
+/**
+ * Vendor-verified capabilities for models that the installed pi-ai catalogue does **not** yet know
+ * (which is exactly why they needed scanning). Every value below was read from the vendor's own
+ * documentation on 2026-12-09 — nothing here is guessed:
+ *
+ * - MiniMax: https://platform.minimax.io/docs/guides/text-generation
+ *   M4 and M3.1-Flash: effort low/medium/high/xhigh/max (default max); thinking cannot be disabled
+ *   (`effort: "none"` returns 400). M3 has no effort knob and is not part of M Plan anyway.
+ * - Z.ai: https://docs.z.ai/guides/overview/concept-param + /guides/llm/glm-5.4
+ *   glm-5.4 / 5.3 / 5.3-flash: reasoning_effort accepts low/high/max (default max); 5.4 and 5.3
+ *   force thinking and cannot disable it. Max output 131072, context 1M. 5.3-Flash is vision-capable.
+ *
+ * Applied only to entries that are a **bare `{ id }`**. An entry the user has already tuned is never
+ * touched — that is the same append-only promise the scan itself keeps.
+ */
+export const VERIFIED_MODEL_SPECS: Readonly<Record<string, Readonly<Record<string, StoredModelLike>>>> = {
+  minimax: {
+    'MiniMax-M4': {
+      name: 'MiniMax-M4',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text', 'image'],
+      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    },
+    'MiniMax-M3.1-Flash': {
+      name: 'MiniMax-M3.1-Flash',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text', 'image'],
+      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    },
+  },
+  zai: {
+    'glm-5.4': {
+      name: 'GLM-5.4',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text', 'image'],
+      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
+    },
+    'glm-5.3': {
+      name: 'GLM-5.3',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text'],
+      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
+    },
+    'glm-5.3-flash': {
+      name: 'GLM-5.3-Flash',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text', 'image'],
+      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
+    },
+  },
+}
+
+/** A model entry that carries nothing but an id, i.e. pi-ai has no catalogue row for it either. */
+export function isBareModelEntry(model: StoredModelLike | undefined): boolean {
+  if (!model || typeof model !== 'object') return false
+  return Object.keys(model).every((key) => key === 'id')
+}
+
+/**
+ * Fill vendor-verified specs into bare entries. Entries with any user-authored field are returned
+ * by reference, untouched. Returns the same array instance when nothing changes.
+ */
+export function applyVerifiedSpecs(
+  groupId: string,
+  models: readonly StoredModelLike[],
+): { models: StoredModelLike[]; filled: string[] } {
+  const specs = VERIFIED_MODEL_SPECS[groupId]
+  if (!specs || models.length === 0) return { models: [...models], filled: [] }
+  const filled: string[] = []
+  const out = models.map((m) => {
+    if (!isBareModelEntry(m) || typeof m.id !== 'string') return m
+    const spec = specs[m.id]
+    if (!spec) return m
+    filled.push(m.id)
+    // `id` always comes from the row, never from the table, so a typo in the table cannot re-key a model.
+    return { ...spec, id: m.id }
+  })
+  return { models: out, filled }
+}
 /** Router/meta entries returned by the Qwen list that are not selectable chat models. */
 export const CATALOG_ROUTER_IDS: ReadonlySet<string> = new Set(['auto', 'decision-model', 'happywan'])
 

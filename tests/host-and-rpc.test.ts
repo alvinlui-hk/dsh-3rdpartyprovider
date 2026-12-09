@@ -630,6 +630,7 @@ describe('v2.0.0 new features: hiddenModels, CatalogStore persistence, ProviderB
       'startConnect',
       'removeGroup',
       'pruneCatalogModels',
+      'fillCatalogSpecs',
       'planUsage',
       'planSignIn',
       'planSignOut',

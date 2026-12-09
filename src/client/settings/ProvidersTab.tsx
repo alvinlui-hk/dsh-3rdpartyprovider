@@ -948,6 +948,21 @@ function CatalogProviderCard({
   const unsupported = allow
     ? (state?.models ?? []).map((m) => m.id).filter((id) => !allow.has(id))
     : []
+  const fillable = state?.specFillPending ?? 0
+
+  const fillSpecs = async () => {
+    if (busy || running || fillable === 0) return
+    setBusy(true)
+    setLocalError(null)
+    try {
+      const next = await api.fillCatalogSpecs(groupId)
+      if (aliveRef.current) onStateUpdated(next)
+    } catch (err) {
+      if (aliveRef.current) setLocalError(formatErrorText(t, err, meta.relayLabel))
+    } finally {
+      if (aliveRef.current) setBusy(false)
+    }
+  }
 
   const prune = async () => {
     if (busy || running || unsupported.length === 0) return
@@ -1005,7 +1020,23 @@ function CatalogProviderCard({
               {t('catalog.prune', { count: unsupported.length })}
             </Button>
           ) : null}
+          {fillable > 0 ? (
+            <Button
+              variant="primary"
+              disabled={busy || running}
+              onClick={() => { void fillSpecs() }}
+              data-testid={`catalog-fill-specs-${groupId}`}
+            >
+              {t('catalog.fillSpecs', { count: fillable })}
+            </Button>
+          ) : null}
         </Row>
+
+        {fillable > 0 ? (
+          <Notice kind="info">
+            {t('catalog.fillSpecsHint', { count: fillable })}
+          </Notice>
+        ) : null}
 
         {unsupported.length > 0 ? (
           <Notice kind="warn">

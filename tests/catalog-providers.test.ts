@@ -154,7 +154,7 @@ describe('append-only merge protects hand-tuned settings', () => {
   it('keeps the tuned qwen4-max object identical and appends only missing IDs as bare {id}', () => {
     const profile: StoredProviderProfile = { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY', models: TUNED_QWEN4 }
     const before = JSON.stringify(profile.models)
-    const plan = planCatalogModels(profile, ['qwen4-max', 'qwen3.8-max', 'glm-5.4'])
+    const plan = planCatalogModels(FAMILIES['qwen-plan'], profile, ['qwen4-max', 'qwen3.8-max', 'glm-5.4'])
 
     expect(plan.added).toEqual(['qwen3.8-max', 'glm-5.4'])
     // Existing entry is carried through by reference — untouched.
@@ -165,20 +165,45 @@ describe('append-only merge protects hand-tuned settings', () => {
   })
 
   it('is a no-op when everything is already configured', () => {
-    const plan = planCatalogModels({ models: TUNED_QWEN4 }, ['qwen4-max'])
+    const plan = planCatalogModels(FAMILIES['qwen-plan'], { models: TUNED_QWEN4 }, ['qwen4-max'])
     expect(plan.added).toEqual([])
     expect(plan.value).toEqual(TUNED_QWEN4)
   })
 
   it('refuses to touch a route with modelOverrides or a non-array models value', () => {
-    expect(planCatalogModels({ models: TUNED_QWEN4, modelOverrides: { 'qwen4-max': {} } }, ['glm-5.4']).refusal)
+    expect(planCatalogModels(FAMILIES['qwen-plan'], { models: TUNED_QWEN4, modelOverrides: { 'qwen4-max': {} } }, ['glm-5.4']).refusal)
       .toBe('model-overrides')
-    expect(planCatalogModels({ models: 'bogus' as never }, ['glm-5.4']).refusal).toBe('models-not-array')
+    expect(planCatalogModels(FAMILIES['qwen-plan'], { models: 'bogus' as never }, ['glm-5.4']).refusal).toBe('models-not-array')
   })
 
-  it('starts from bare IDs when the route inherits the bundled catalog', () => {
-    const plan = planCatalogModels({ apiKeyEnv: 'ZAI_API_KEY' }, ['glm-5.4'])
-    expect(plan.value).toEqual([{ id: 'glm-5.4' }])
+  it('appends a fully described row when the model has a vendor-verified spec', () => {
+    const plan = planCatalogModels(FAMILIES.zai, { apiKeyEnv: 'ZAI_API_KEY' }, ['glm-5.4'])
+    // Not bare: glm-5.4 has a verified spec (context, output cap, forced-thinking effort levels).
+    expect(plan.value[0]).toEqual({
+      id: 'glm-5.4',
+      name: 'GLM-5.4',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text', 'image'],
+      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
+    })
+  })
+
+  it('appends MiniMax-M4 with its five effort levels', () => {
+    const plan = planCatalogModels(FAMILIES.minimax, { apiKeyEnv: 'MINIMAX_API_KEY' }, ['MiniMax-M4'])
+    expect(plan.value[0]).toEqual({
+      id: 'MiniMax-M4',
+      name: 'MiniMax-M4',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text', 'image'],
+      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    })
+  })
+
+  it('leaves a model with no verified spec as a bare {id} (never guessed)', () => {
+    const plan = planCatalogModels(FAMILIES['qwen-plan'], { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY' }, ['qwen3.7-max'])
+    expect(plan.value).toEqual([{ id: 'qwen3.7-max' }])
   })
 })
 
@@ -343,6 +368,47 @@ describe('plan allowlist and explicit pruning', () => {
     await h.controller.disposeAsync()
   })
 
+  it('fills verified specs into bare MiniMax rows and never touches a tuned entry', async () => {
+    // A user-authored entry: has a custom name and its own effort list, so it must stay untouched.
+    const tuned = { id: 'MiniMax-M3.1-Flash', name: 'Flash (mine)', maxTokens: 999, reasoningEfforts: { high: 'high' } }
+    const h = harness({
+      minimax: { apiKeyEnv: 'MINIMAX_API_KEY', models: [{ id: 'MiniMax-M4' }, tuned] },
+    }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
+
+    const before = await h.controller.getGroupState('minimax')
+    expect(before.specFillPending).toBe(1)
+    expect(before.models.find((m) => m.id === 'MiniMax-M4')?.contextWindow).toBeNull()
+    expect(before.models.find((m) => m.id === 'MiniMax-M4')?.efforts).toEqual([])
+
+    const after = await h.controller.fillCatalogSpecs('minimax')
+    const m4 = after.models.find((m) => m.id === 'MiniMax-M4')!
+    expect(m4.contextWindow).toBe(1_000_000)
+    expect(m4.maxTokens).toBe(131_072)
+    expect(m4.input).toEqual(['text', 'image'])
+    expect(m4.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(after.specFillPending).toBe(0)
+
+    // The user-authored entry keeps its custom values and does NOT gain the verified effort list.
+    const mine = after.models.find((m) => m.id === 'MiniMax-M3.1-Flash')!
+    expect(mine.name).toBe('Flash (mine)')
+    expect(mine.maxTokens).toBe(999)
+    expect(mine.efforts).toEqual(['high'])
+    // A second run is a no-op.
+    await h.controller.fillCatalogSpecs('minimax')
+    expect((await h.controller.getGroupState('minimax')).models[0]).toEqual(m4)
+    await h.controller.disposeAsync()
+  })
+
+  it('does not fill a model that has no verified spec', async () => {
+    const h = harness({ 'qwen-plan': { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY', models: [{ id: 'qwen3.7-max' }] } },
+      QWEN_LIVE, { QWEN_TOKEN_PLAN_API_KEY: 'K' })
+    expect((await h.controller.getGroupState('qwen-plan')).specFillPending).toBe(0)
+    await h.controller.fillCatalogSpecs('qwen-plan')
+    expect(h.writes).toEqual([])
+    expect(h.providers()['qwen-plan']!.models!).toEqual([{ id: 'qwen3.7-max' }])
+    await h.controller.disposeAsync()
+  })
+
   it('refuses to prune a model the plan actually supports', async () => {
     const h = harness({ minimax: { models: [{ id: 'MiniMax-M4' }] } }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
     await h.controller.pruneCatalogModels('minimax', ['MiniMax-M4'])
@@ -371,7 +437,14 @@ describe('controller catalog scan', () => {
     expect(JSON.stringify(after.models![0])).toBe(JSON.stringify(tuned.models[0]))
     expect(after.models!.slice(0, 1)).toEqual(tuned.models)
     expect(after.models!.map((m) => m.id)).toContain('MiniMax-M4')
-    expect(after.models!.find((m) => m.id === 'MiniMax-M4')).toEqual({ id: 'MiniMax-M4' })
+    expect(after.models!.find((m) => m.id === 'MiniMax-M4')).toEqual({
+      id: 'MiniMax-M4',
+      name: 'MiniMax-M4',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text', 'image'],
+      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    })
     expect(after.apiKeyEnv).toBe('MINIMAX_API_KEY')
     expect(JSON.stringify(tuned.models)).toBe(before)
     await h.controller.disposeAsync()

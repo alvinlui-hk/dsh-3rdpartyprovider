@@ -378,6 +378,8 @@ export interface GroupStateView {
   routeReady: boolean
   canEdit: boolean
   models: GroupModelView[]
+  /** Built-in catalog providers: bare rows that have a vendor-verified spec waiting to be applied. */
+  specFillPending?: number
   job: GroupJobView
   report: ConnectReportView | null
   /** Latest live-sync outcome; null until the first sync, absent from pre-2.0.1 hosts. */
@@ -717,6 +719,11 @@ export const STARAPI_REMOTE_INVOCATIONS: readonly InvocationDescriptor[] = [
   directMethod(
     'pruneCatalogModels',
     strictCodec(`${PACKAGE_NAME}#PruneCatalogRequest`, parsePruneCatalogRequest),
+    groupStateCodec,
+  ),
+  directMethod(
+    'fillCatalogSpecs',
+    strictCodec(`${PACKAGE_NAME}#GroupRequest`, parseGroupRequest),
     groupStateCodec,
   ),
   directMethod(

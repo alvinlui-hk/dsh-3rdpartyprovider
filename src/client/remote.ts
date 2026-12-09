@@ -110,6 +110,7 @@ interface RawStarapiRemoteFace {
   startConnect?(req: StartConnectRequest): Promise<unknown>
   removeGroup?(req: RemoveGroupRequest): Promise<unknown>
   pruneCatalogModels?(req: { group: GroupId; ids: readonly string[] }): Promise<unknown>
+  fillCatalogSpecs?(req: { group: GroupId }): Promise<unknown>
   planUsage?(req: { provider?: PlanProvider; force?: boolean }): Promise<unknown>
   planSignIn?(req: { cookie: string }): Promise<unknown>
   planSignOut?(): Promise<unknown>
@@ -148,6 +149,7 @@ export interface StarapiClientApi {
   startConnect(group: GroupId, key?: string): Promise<GroupStateView>
   removeGroup(group: GroupId, forgetKey?: boolean): Promise<GroupStateView>
   pruneCatalogModels(group: GroupId, ids: readonly string[]): Promise<GroupStateView>
+  fillCatalogSpecs(group: GroupId): Promise<GroupStateView>
   planUsage(provider?: PlanProvider, force?: boolean): Promise<PlanUsageView[]>
   planSignIn(cookie: string): Promise<PlanUsageView>
   planSignOut(): Promise<PlanUsageView>
@@ -377,6 +379,12 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
     async pruneCatalogModels(group, ids) {
       const next = await call<GroupStateView>((face) => face.pruneCatalogModels?.({ group, ids }))
       invalidateGateway(GROUP_META[group].gateway)
+      for (const fn of stateListeners) fn()
+      return next
+    },
+
+    async fillCatalogSpecs(group) {
+      const next = await call<GroupStateView>((face) => face.fillCatalogSpecs?.({ group }))
       for (const fn of stateListeners) fn()
       return next
     },

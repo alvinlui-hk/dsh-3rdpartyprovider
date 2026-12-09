@@ -39,7 +39,7 @@ import type { CatalogStore } from './catalog-store.js'
 import { normalizeKey, redact, StarapiError } from './errors.js'
 import { FAMILIES, rootFor } from './families.js'
 import type { BuiltModelEntry, FamilyDefinition, StoredModelLike } from './families.js'
-import { planCatalogModels, scanCatalogModels, unsupportedConfiguredIds } from './catalog-providers.js'
+import { planCatalogModels, planSpecFill, scanCatalogModels, unsupportedConfiguredIds } from './catalog-providers.js'
 import { planSupports } from './families.js'
 import { PlanController } from './plan-controller.js'
 import {
@@ -249,6 +249,8 @@ export class ThirdPartyController {
 
     const allHidden = configured && models.length > 0 && models.every((m) => m.hidden)
     const routeReady = allHidden ? true : await this._backend.isRouteReady(family, profile)
+    // Rows that are still bare AND have a vendor-verified spec waiting to be applied.
+    const specFillPending = planSpecFill(family, profile).filled.length
 
     return {
       group: family.id,
@@ -263,6 +265,7 @@ export class ThirdPartyController {
       routeReady,
       canEdit: this._backend.canEdit(),
       models,
+      specFillPending,
       job: { ...this._jobs[group] },
       report,
       lastSync: this._lastSync[group] ?? null,
@@ -426,7 +429,7 @@ export class ThirdPartyController {
       update({ done: ids.length, total: ids.length })
 
       const liveProfile = this._backend.readProfile(family)
-      const plan = planCatalogModels(liveProfile, ids)
+      const plan = planCatalogModels(family, liveProfile, ids)
       if (plan.refusal) {
         throw new StarapiError(
           'CATALOG_UNSAFE',
@@ -651,6 +654,40 @@ export class ThirdPartyController {
       }
     }
     return { ...base, status: 'ok', subscription: usage as unknown as GrokSubscriptionUsageView }
+  }
+
+  /**
+   * Fill vendor-verified specs into bare `{ id }` rows. Never touches an entry the user authored,
+   * so this is safe to run at any time and is idempotent (a second run finds nothing to fill).
+   */
+  async fillCatalogSpecs(group: GroupId): Promise<GroupStateView> {
+    const family = FAMILIES[group]
+    if (family.authKind !== 'catalog-key') {
+      throw new StarapiError('CATALOG_PROTECTED', 'only built-in catalog providers support spec filling')
+    }
+    if (this._jobs[group].running) throw new StarapiError('BUSY', 'a connect run is in progress')
+    const profile = this._backend.readProfile(family)
+    const { value, filled } = planSpecFill(family, profile)
+    if (filled.length === 0) return this.getGroupState(group)
+
+    const hidden = this.hiddenSet()
+    const visible = value.filter(
+      (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
+    )
+    await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
+    // Refresh the cached rows too, otherwise the Models tab keeps showing the bare version.
+    const current = this._catalog.get(group)
+    if (current) {
+      const byId = new Map(value.map((m) => [m?.id as string, m]))
+      this._catalog.setConnected(
+        group,
+        current.models.map((m) => byId.get(m.id as string) ?? m) as BuiltModelEntry[],
+        current.report ?? { at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false },
+        profile,
+      )
+    }
+    this._ctx.logger?.info?.(`starapi: filled verified specs for ${filled.length} model(s) on ${family.providerId}`)
+    return this.getGroupState(group)
   }
 
   /**

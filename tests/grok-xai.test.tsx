@@ -519,6 +519,7 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
       startConnect: async (g) => groups[g],
       removeGroup: async (g) => groups[g],
       pruneCatalogModels: async (g: never) => { throw new Error("not used") },
+      fillCatalogSpecs: async (g: never) => { throw new Error("not used") },
       planUsage: async () => [], planSignIn: async () => { throw new Error("not used") }, planSignOut: async () => { throw new Error("not used") }, planLogin: async () => { throw new Error("not used") }, planCancel: async () => { throw new Error("not used") },
       startGrokSignIn: async () => {
         signInCalls += 1
