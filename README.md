@@ -139,6 +139,14 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 
 ## 驗證紀錄
 
+**v2.2.0（Windows 開發機 + ROG_STRIX_18，2026-12-09）**：DSH `0.2.2-rc.5`；開發機 Node `v24.18.0`（`link:` 指向本 repo），ROG Node `v24.14.1`（由 npm 安裝 `2.0.1 → 2.2.0`）。源碼 `npm run check`：19 個測試檔、201 通過、3 跳過（跳過係需要真實 `agy` CLI 嘅測試）。npm tarball shasum `602f0d9a…35ed`（155 檔）同 ROG 下載核對一致；npm 包同 GitHub Release 附件只有 5 個文字檔嘅換行符差異，150 個 `dist/` 檔位元組相同。
+
+實機確認：`include:starapi` `fiberPhase: active`、冇 diagnostic；四個分頁（供應商與 Key／Antigravity／模型／連接與高級）全部開到，冇 `HTTP 404`。**2.0.0 已知問題已解決** —— ROG 顯示 `claude-opus-4-8` 後 route 即時寫入（10621 → 10956 bytes），隱藏後即時移除並回到基線 10621 bytes，狀態行係「已同步到模型選擇器」。Antigravity（ACP）：官方 CLI 安裝成功、帳號登入、模型清單列出、QuickTest 回 `pong`（ROG 4381 ms），`agy.exe` 由 `DeepSeek Harness.exe` 啟動（ROG PID 69956），隱藏鍵正確寫成 `antigravity-acp/<id>`。root／baseURL 即時同步並完整還原；兩次完全重啟後版本、憑證雜湊、隱藏模型、正式 baseURL 全部保留；`rc-codex` 冇假 `off`。
+
+**前綴隔離實測（開發機，三組同名 `claude-opus-5-5`）**：只隱藏 StarAPI Claude 嗰個之後，`hiddenModels` 冇出現 `rc-claude/claude-opus-5-5` 或 `antigravity-acp/claude-opus-5-5`；還原後 28 個鍵同基線完全一致，兩條 relay route 仍保留該模型。
+
+**未逐項驗證（如實記錄）**：重開後四組狀態行原文、額度藥丸 Popover 內容、「已掛載原生 ACP 路由」原文、進階頁 Antigravity 五個欄位值都未抄錄（功能已由檔案證據同 QuickTest 證實）。ROG 冇同名模型所以前綴隔離改由開發機補測；Grok 登入喺 ROG 標 N/A。`$DSH_HOME/cache/antigravity-acp/sessions.json` 喺只跑 QuickTest 時唔會生成 —— 屬預期：QuickTest 冇傳 `sessionId`，冇會話映射可寫；而進階頁「已保存會話」統計讀嘅係官方 `agy conversations list`，係另一個儲存。清空 root 後 `roots.claude` 會寫成 `""` 而非刪鍵，`baseURL` 已正確還原，只係外觀差異。
+
 **v2.0.0（Windows，2026-12-08）**：DSH `0.2.2-rc.5`，profile 以 `link:` 指向本 repo。`npm run check`（Host + Client 雙 typecheck、build、vitest）44 個測試全部通過，`dist/client.js` 冇 `node:*` import。實機確認：四組連接／模型偵測完成；喺「模型」分頁隱藏 23 個模型、重啟 DSH 後，對話模型選單只剩低揀選咗嘅模型（四組分別 2／2／4／2 個），profile 由插件自動同步寫入。
 
 **v2.0.0 實機測試（Windows 同 Apple Silicon Mac，2026-12-08）**：兩部機下載到嘅套件 SHA-1 都同 npm 同 GitHub Release 一致。安裝、四組連接同模型偵測都正常，源碼 `npm run check` 喺 Node 22（arm64）同 Node 24 都通過。Windows 由 1.3.1 升級，設定同 Key 全部保留；macOS 路徑有空格亦冇問題，冇 Gatekeeper 或者權限彈窗。**已知問題**：喺「模型」分頁即時開關模型，`hiddenModels` 會即刻儲存，但 `llm-pi-ai` 嘅模型清單冇跟住更新，三部機都重現到。2.0.1 改成儲存之後即刻經 RPC 同步，並加咗每組同步狀態。喺 Windows 開發機實測（2026-12-08），顯示同隱藏都喺大約 0.2 秒內寫入 `llm-pi-ai`。2.0.0 event 路點解寫唔入，原因仲未查到，詳情見 [CHANGELOG](CHANGELOG.md)。
