@@ -2,6 +2,51 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.3.0 — unreleased
+
+Manages three **built-in DSH catalog providers** — `qwen-token-plan`, `zai`, `minimax` — so newly
+released models finally reach the picker.
+
+### Why
+
+DSH's own model discovery answers a **built-in** route from the catalog bundled with the installed
+pi-ai package, never from the provider endpoint. That bundled catalog lags the vendor, so
+`qwen4-max`, `MiniMax-M4` and `glm-5.4` never showed up. All three endpoints **do** expose a live
+model list (verified against the vendors on 2026-12-09: Qwen 24 entries, Z.ai 13, MiniMax 10), so the
+plugin now queries them directly with the key DSH already holds.
+
+### Added
+
+- **Three provider cards** in *Providers & Keys*: Qwen Token Plan, Z.ai GLM Coding Plan, MiniMax
+  Coding Plan. Each has a **Scan live model list** action; none asks for a key (they reuse
+  `QWEN_TOKEN_PLAN_API_KEY` / `ZAI_API_KEY` / `MINIMAX_API_KEY`).
+- **New `catalog-key` auth kind**: we manage only `models`. `apiKeyEnv`, `api`, `baseURL`,
+  `reasoning`, `compat`, `headers` and `modelOverrides` are passed through untouched, and the
+  built-in endpoint path is preserved verbatim.
+- **Live discovery** with per-provider non-chat filtering (Qwen image/video/audio/TTS/ASR and the
+  `auto` / `decision-model` / `happywan` router entries; Z.ai CogView/CogVideo/embedding; MiniMax
+  speech/voice/video).
+- Models join the existing **Models** tab, `hiddenModels` toggles (`qwen-token-plan/…`, `zai/…`,
+  `minimax/…`) and **QuickTest**.
+- Tests: 21 files, 233 tests.
+
+### Safety
+
+- **Append-only.** A scan only appends IDs the route does not already declare, as bare `{ id }` with
+  no guessed metadata. Existing model objects are carried through by reference, so hand-tuned
+  `reasoningEfforts` / `compat` / context / output caps cannot change. Verified live on the dev box:
+  three scans produced **24 added lines and 0 removed or modified lines**.
+- Refuses to write when the route has `modelOverrides` or a non-array `models` value.
+- **Never deletes a built-in provider**: "Remove provider" is refused, and hiding *every* model
+  records `skipped:catalog-protected` instead of dropping the route (which would take the user's
+  `apiKeyEnv` and tuning with it).
+
+### Fixed
+
+- Built-in endpoint paths keep their `/v1` segment. `rootFor()` used the relay-oriented
+  `normalizeBaseURL()`, which strips a trailing `/v1`; that turned Qwen's `…/compatible-mode/v1`
+  into `…/compatible-mode` and made its model list return HTTP 404.
+
 ## 2.2.1 — 2026-12-09
 
 Merges three upstream fixes found by the first scheduled upstream check

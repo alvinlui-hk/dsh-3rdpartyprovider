@@ -1,6 +1,6 @@
 {
   "name": "@alvinlui-hk/dsh-starapi",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "displayName": "3rdPartyProvider",
   "description": "3rdPartyProvider for DSH: dedicated settings page, model visibility toggles, and composer balance/quota pill for third-party model relays and subscriptions (StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, Grok xAI, and Google Antigravity ACP).",
   "license": "MIT",
