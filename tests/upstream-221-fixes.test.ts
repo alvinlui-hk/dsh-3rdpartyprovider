@@ -364,6 +364,53 @@ describe('2.2.1 #3 — Grok output limits and effort preservation', () => {
     expect(entries[0]?.maxTokens).toBe(4096)
   })
 
+  it('keeps tiers from the LIST payload when every detail call fails (api.x.ai embeds capabilities)', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === GROK_MODELS_URL) {
+        return jsonResponse({
+          data: [
+            {
+              id: 'grok-4.7',
+              prompt_text_token_price: 20_000,
+              completion_text_token_price: 100_000,
+              capabilities: {
+                reasoning_effort: ['low', 'medium', 'high', 'xhigh'],
+                default_reasoning_effort: 'high',
+              },
+            },
+          ],
+        })
+      }
+      return jsonResponse({ error: 'boom' }, 500)
+    }) as unknown as typeof fetch
+
+    // No previous catalog at all: the list payload alone must be enough.
+    const { entries } = await fetchGrokCatalog('token', fetchImpl)
+    expect(entries[0]?.reasoningEfforts).toEqual({
+      low: 'low',
+      medium: 'medium',
+      high: 'high',
+      xhigh: 'xhigh',
+    })
+  })
+
+  it('documents that api.x.ai declares no output-token cap (so maxTokens is legitimately absent)', () => {
+    // Field survey against api.x.ai on 2026-12-09: neither /v1/models nor /v1/models/{id} nor
+    // capabilities carries max_completion_tokens / max_output_tokens / max_tokens.
+    const realShapeRow = {
+      id: 'grok-4.7',
+      context_length: 500_000,
+      prompt_text_token_price: 20_000,
+      completion_text_token_price: 100_000,
+      capabilities: { reasoning_effort: ['low', 'medium', 'high', 'xhigh'] },
+    }
+    const { models } = parseGrokModels({ data: [realShapeRow] })
+    expect(models[0]?.maxTokens).toBeUndefined()
+    expect(buildGrokModelEntry(models[0]!).maxTokens).toBeUndefined()
+    expect(models[0]?.efforts).toEqual(['low', 'medium', 'high', 'xhigh'])
+  })
+
   it('uses fresh capabilities when the detail call succeeds', async () => {
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = String(input)

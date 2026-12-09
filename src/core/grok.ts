@@ -102,12 +102,12 @@ export interface GrokListedModel {
   input: readonly ('text' | 'image')[]
   pricing: ModelPricingView
   createdAt?: number
-}
-
-export interface GrokDetailedModel extends GrokListedModel {
+  /** `/v1/models` already embeds `capabilities`, so tiers are known before any detail call. */
   efforts?: readonly string[]
   defaultEffort?: string
 }
+
+export type GrokDetailedModel = GrokListedModel
 
 const GROK_OUTPUT_LIMIT_FIELDS = ['max_completion_tokens', 'max_output_tokens', 'max_tokens'] as const
 
@@ -402,6 +402,18 @@ export function parseGrokModels(payload: unknown): { models: GrokListedModel[]; 
     const priceGuess: readonly ('text' | 'image')[] =
       Number.isFinite(imgPrice) && imgPrice > 0 ? ['text', 'image'] : ['text']
 
+    // The list payload embeds `capabilities` too (verified against api.x.ai on 2026-12-09), so we
+    // know the tiers even if every per-model detail request later fails.
+    const listCaps =
+      rec.capabilities !== null && typeof rec.capabilities === 'object'
+        ? (rec.capabilities as Record<string, unknown>)
+        : undefined
+    const listEfforts = Array.isArray(listCaps?.reasoning_effort)
+      ? listCaps.reasoning_effort.filter((v): v is string => typeof v === 'string')
+      : undefined
+    const listDefault =
+      typeof listCaps?.default_reasoning_effort === 'string' ? listCaps.default_reasoning_effort : undefined
+
     models.push({
       id,
       name: grokDisplayName(id),
@@ -410,6 +422,8 @@ export function parseGrokModels(payload: unknown): { models: GrokListedModel[]; 
       input: grokInputModalities(rec, priceGuess),
       pricing,
       ...(Number.isFinite(created) && created > 0 ? { createdAt: created } : {}),
+      ...(listEfforts && listEfforts.length > 0 ? { efforts: listEfforts } : {}),
+      ...(listDefault ? { defaultEffort: listDefault } : {}),
     })
   }
 
@@ -470,12 +484,18 @@ export function mergeGrokModelDetail(
     previous?.reasoningEfforts && typeof previous.reasoningEfforts === 'object'
       ? Object.keys(previous.reasoningEfforts).map((k) => (k === 'off' ? 'none' : k))
       : undefined
-  const efforts = declared && declared.length > 0 ? declared : previousEfforts
+  // detail > list payload > previously stored catalog.
+  const efforts =
+    declared && declared.length > 0
+      ? declared
+      : listed.efforts && listed.efforts.length > 0
+        ? listed.efforts
+        : previousEfforts
 
   const defaultEffort =
     typeof capabilities?.default_reasoning_effort === 'string'
       ? capabilities.default_reasoning_effort
-      : undefined
+      : listed.defaultEffort
 
   const detailLimit = grokOutputTokenLimit(detail) ?? grokOutputTokenLimit(capabilities)
   const maxTokens = detailLimit ?? listed.maxTokens ?? previous?.maxTokens

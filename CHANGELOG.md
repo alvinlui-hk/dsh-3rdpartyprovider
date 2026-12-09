@@ -20,13 +20,17 @@ permission surface. See `docs/upstream-tracking.md` for the full analysis and wh
   model. `#hasDiskCache` / `#initialCliUnionDone` now force one union per cold start, reset on account
   switch. (A *partial warm* `catalog.json` is still served as-is — unchanged upstream behaviour, now
   covered by a documenting test.)
-- **Grok output-token caps are read.** `max_completion_tokens` / `max_output_tokens` / `max_tokens`
-  are honoured, so Grok rows stop reporting `maxTokens: 0` and the cap reaches the route.
 - **Grok thinking tiers survive a sparse re-sync.** A detail call that fails or omits `capabilities`
-  no longer downgrades a model to `reasoningEfforts: false`; previously discovered tiers (including
-  `off`) and the known output cap are preserved. Declared `input_modalities` now win over the
-  price-derived vision guess.
-- Tests: 20 files, 214 tests.
+  no longer downgrades a model to `reasoningEfforts: false`. Tiers now resolve
+  **detail → list payload → stored catalog**, and the known output cap is preserved too. The
+  `/v1/models` list already embeds `capabilities` (verified against `api.x.ai`), so tiers are known
+  even when every per-model detail request fails.
+- **Grok output-token caps and modalities are honoured when present.**
+  `max_completion_tokens` / `max_output_tokens` / `max_tokens` and `input_modalities` are read.
+  **Field survey on 2026-12-09: `api.x.ai` currently declares none of these** in the list, the detail
+  payload, or `capabilities` — so Grok rows legitimately have no `maxTokens` today. This is
+  forward-compatible parsing, not a fix for a visible gap; a documenting test pins the real shape.
+- Tests: 20 files, 216 tests.
 
 ### Changed
 
