@@ -830,6 +830,25 @@ export function ProvidersTab({
         onStateUpdated={onGroupUpdated}
         t={t}
       />
+    </div>
+  )
+}
+
+/** Dedicated tab for the built-in DSH catalog providers, so the relay tab stays short. */
+export function CatalogProvidersTab({
+  groups,
+  api,
+  onGroupUpdated,
+  t = DEFAULT_T,
+}: {
+  groups: Partial<Record<GroupId, GroupStateView>>
+  api: StarapiClientApi
+  onGroupUpdated: (next: GroupStateView) => void
+  t?: TranslateFn
+}) {
+  return (
+    <div style={{ display: 'grid', gap: '12px' }}>
+      <span className="dpui-muted">{t('catalog.tabIntro')}</span>
       {CATALOG_GROUP_IDS.map((id) => (
         <CatalogProviderCard
           key={id}

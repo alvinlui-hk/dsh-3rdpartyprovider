@@ -32,7 +32,7 @@ import {
 import type { AdvancedSettingsDraft } from './AdvancedTab.js'
 import { AntigravityTab } from './AntigravityTab.js'
 import { ModelsTab } from './ModelsTab.js'
-import { ProvidersTab } from './ProvidersTab.js'
+import { CatalogProvidersTab, ProvidersTab } from './ProvidersTab.js'
 
 interface SettingsDocument {
   writable?: boolean
@@ -57,7 +57,7 @@ export function ThirdPartySettingsCard({
   locale?: ClientLocaleServiceLike
 }) {
   const t = useClientTranslator(locale)
-  const [tab, setTab] = React.useState<'providers' | 'antigravity' | 'models' | 'advanced'>('providers')
+  const [tab, setTab] = React.useState<'providers' | 'antigravity' | 'catalog' | 'models' | 'advanced'>('providers')
   const [groups, setGroups] = React.useState<Partial<Record<GroupId, GroupStateView>>>({})
   const [agyAccounts, setAgyAccounts] = React.useState<AccountsResult | null>(null)
   const [agyModels, setAgyModels] = React.useState<ModelsResult | null>(null)
@@ -488,6 +488,17 @@ export function ThirdPartySettingsCard({
               onAccountsUpdated={setAgyAccounts}
               t={t}
             />
+          ),
+        },
+        {
+          id: 'catalog',
+          label: t('settings.tab.catalog'),
+          keepMounted: true,
+          content: (
+            <>
+              {statesError ? <Notice kind="error">{statesError}</Notice> : null}
+              <CatalogProvidersTab groups={groups} api={api} onGroupUpdated={handleGroupUpdated} t={t} />
+            </>
           ),
         },
         {

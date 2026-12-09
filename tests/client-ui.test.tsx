@@ -213,9 +213,9 @@ describe('Web Client TSX components', () => {
 
     // Switch to Models tab and toggle `claude-opus-5-5`
     const tabs = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
-    expect(tabs.length).toBe(4)
+    expect(tabs.length).toBe(5)
     await act(async () => {
-      tabs[2]!.props.onClick()
+      tabs[3]!.props.onClick()
     })
 
     const switches = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'switch')
@@ -230,7 +230,7 @@ describe('Web Client TSX components', () => {
 
     // Switch to Advanced tab, edit custom root URL, and save via DirtyBar
     await act(async () => {
-      tabs[3]!.props.onClick()
+      tabs[4]!.props.onClick()
     })
 
     const claudeRootInput = renderer.root.find((node) => node.type === 'input' && node.props.id === 'starapi-root-claude')
@@ -303,7 +303,7 @@ describe('Web Client TSX components', () => {
     // Switch to Models tab and click "Run test"
     const tabs = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
     await act(async () => {
-      tabs[2]!.props.onClick()
+      tabs[3]!.props.onClick()
     })
     const runBtn = renderer.root.find(
       (node) =>
@@ -451,7 +451,7 @@ describe('Web Client TSX components', () => {
 
     const tabs = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
     await act(async () => {
-      tabs[2]!.props.onClick()
+      tabs[3]!.props.onClick()
     })
     expect(JSON.stringify(renderer.toJSON())).toContain('未同步')
     expect(syncCalls).toBe(0)
@@ -533,7 +533,7 @@ describe('Web Client TSX components', () => {
 
     const tabs = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
     await act(async () => {
-      tabs[3]!.props.onClick()
+      tabs[4]!.props.onClick()
     })
 
     const claudeRootInput = renderer.root.find((node) => node.type === 'input' && node.props.id === 'starapi-root-claude')

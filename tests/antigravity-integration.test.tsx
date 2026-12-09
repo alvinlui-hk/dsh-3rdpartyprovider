@@ -647,7 +647,7 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
     await settle()
 
     const tabs = renderer.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
-    expect(tabs.length).toBe(4)
+    expect(tabs.length).toBe(5)
     const shellJson = JSON.stringify(renderer.toJSON())
     expect(shellJson).toContain('Antigravity (2)')
     expect(shellJson).toContain('模型 (2)')
@@ -675,9 +675,9 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
     await settle()
     expect(activatedId).toBe('acc-2')
 
-    // 2. Switch to Models tab (`tabs[2]`), verify Antigravity models & QuickTest, toggle `gemini-4-carbon`
+    // 2. Switch to Models tab (`tabs[3]`), verify Antigravity models & QuickTest, toggle `gemini-4-carbon`
     await act(async () => {
-      tabs[2]!.props.onClick()
+      tabs[3]!.props.onClick()
     })
     await settle()
 
@@ -705,9 +705,9 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
     expect(currentHidden).toEqual(['antigravity-acp/gemini-4-carbon'])
     expect(syncCalls).toBe(1)
 
-    // 3. Switch to Connection & Advanced (`tabs[3]`), edit `proxyUrl`, save, and run storage compact
+    // 3. Switch to Connection & Advanced (`tabs[4]`), edit `proxyUrl`, save, and run storage compact
     await act(async () => {
-      tabs[3]!.props.onClick()
+      tabs[4]!.props.onClick()
     })
     await settle()
 
