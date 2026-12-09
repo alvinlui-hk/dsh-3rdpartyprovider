@@ -2,7 +2,7 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
-## 2.2.0 — unreleased
+## 2.2.0 — 2026-12-09
 
 Integrates **Google Antigravity (ACP)** into **3rdPartyProvider** (adapted from
 `AlaIchhe/dsh-antigravity-acp` v1.3.13, itself based on `KouzakiUmi/dsh-antigravity-acp`, MIT License).
