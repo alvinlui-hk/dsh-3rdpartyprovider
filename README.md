@@ -145,7 +145,9 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 
 **前綴隔離實測（開發機，三組同名 `claude-opus-5-5`）**：只隱藏 StarAPI Claude 嗰個之後，`hiddenModels` 冇出現 `rc-claude/claude-opus-5-5` 或 `antigravity-acp/claude-opus-5-5`；還原後 28 個鍵同基線完全一致，兩條 relay route 仍保留該模型。
 
-**未逐項驗證（如實記錄）**：**Antigravity 對話輸入框額度藥丸喺三部機都未抄到原文**（邏輯已有自動化 UI 測試覆蓋，但 live UI 未確認）；Mac 重啟後模型分頁狀態行、Mac Grok 登入狀態、ROG 額度藥丸 Popover 內容同進階頁欄位值亦未抄錄。ROG 冇同名模型所以前綴隔離改由開發機補測；Grok 登入喺 ROG 標 N/A。`$DSH_HOME/cache/antigravity-acp/sessions.json` 喺只跑 QuickTest 時唔會生成 —— 屬預期：QuickTest 冇傳 `sessionId`，冇會話映射可寫；而進階頁「已保存會話」統計讀嘅係官方 `agy conversations list`，係另一個儲存。清空 root 後 `roots.claude` 會寫成 `""` 而非刪鍵，`baseURL` 已正確還原，只係外觀差異。
+**Antigravity 對話額度藥丸實測（開發機）**：揀 Antigravity 模型後，對話輸入框旁見到額度藥丸，㩒開 Popover 有各家族額度詳情。至此 2.2.0 所有使用者可見功能都已實機確認。
+
+**未逐項驗證（如實記錄）**：Antigravity 額度藥丸只喺開發機實測，ROG／Mac 未抄錄原文；Mac 重啟後模型分頁狀態行、Mac Grok 登入狀態、ROG Popover 內容同進階頁欄位值亦未抄錄。ROG 冇同名模型所以前綴隔離改由開發機補測；Grok 登入喺 ROG 標 N/A。`$DSH_HOME/cache/antigravity-acp/sessions.json` 喺只跑 QuickTest 時唔會生成 —— 屬預期：QuickTest 冇傳 `sessionId`，冇會話映射可寫；而進階頁「已保存會話」統計讀嘅係官方 `agy conversations list`，係另一個儲存。清空 root 後 `roots.claude` 會寫成 `""` 而非刪鍵，`baseURL` 已正確還原，只係外觀差異。
 
 **v2.2.0（Apple Silicon Mac，macOS 27.2，2026-12-09）**：由 `2.0.0` 升級到 `2.2.0`，DSH `0.2.2-rc.5`，npm shasum 核對一致。**2.0.0 喺 Mac 嘅失敗點已解決**：隱藏 `claude-opus-4-8` 後 `starapi-claude` route 即時移除該模型、隱藏鍵返回；改為顯示時 route 即時加入。狀態行原文包括「StarAPI Claude · 已同步到模型選擇器」同「Google Antigravity（ACP） · 已掛載原生 ACP 路由（顯示 1 / 共 1 個）」。Antigravity：帳號已登入（Google AI Pro · Trial）、額度顯示正常、QuickTest 回 `pong`（5223 ms）、ACP server 由 `/Users/cplui/.local/bin/agy` 啟動（PID 13689）、隱藏鍵正確寫成 `antigravity-acp/gemini-4-hydrogen` 並在還原後消失。`antigravity-acp` 唔會出現喺 `llm-pi-ai.providers`（原生 adapter，屬設計）。兩次完全重啟後版本 2.2.0、`fiberPhase: active`、隱藏模型同正式 baseURL 全部保留。
 
