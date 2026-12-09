@@ -34,7 +34,7 @@ import type { HostContextLike, LlmServiceLike, ProviderBackend } from './backend
 import type { CatalogStore } from './catalog-store.js'
 import { normalizeKey, redact, StarapiError } from './errors.js'
 import { FAMILIES, rootFor } from './families.js'
-import type { FamilyDefinition, StoredModelLike } from './families.js'
+import type { BuiltModelEntry, FamilyDefinition, StoredModelLike } from './families.js'
 import {
   deleteGrokCredential,
   fetchGrokCatalog,
@@ -386,11 +386,14 @@ export class ThirdPartyController {
       tokenForRedaction = token
 
       update({ phase: 'models', done: 0, total: 0 })
+      // Seed from the stored catalog so a sparse/failed detail call cannot erase known tiers.
+      const previousEntries = (this._catalog.get(family.id)?.models ?? []) as BuiltModelEntry[]
       const { entries, skipped } = await fetchGrokCatalog(
         token,
         this._fetchImpl,
         this._ctx.logger,
         (done, total) => update({ done, total }),
+        previousEntries,
       )
 
       update({ phase: 'saving' })

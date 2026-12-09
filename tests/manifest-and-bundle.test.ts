@@ -11,7 +11,7 @@ describe('v2.0.0 manifest & compiled bundle integrity', () => {
   it('preserves @alvinlui-hk/dsh-starapi package identity and exports built dist entries', async () => {
     const manifest = JSON.parse(await readRel('../package.json'))
     expect(manifest.name).toBe('@alvinlui-hk/dsh-starapi')
-    expect(manifest.version).toBe('2.2.0')
+    expect(manifest.version).toBe('2.2.1')
     expect(manifest.displayName).toBe('3rdPartyProvider')
     expect(manifest.exports['.']).toBe('./dist/index.js')
     expect(manifest.exports['./client']).toBe('./dist/client.js')

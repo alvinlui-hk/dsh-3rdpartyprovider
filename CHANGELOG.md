@@ -2,6 +2,38 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.2.1 — unreleased
+
+Merges three upstream fixes found by the first scheduled upstream check
+(`TuDouPn/dsh-grok-xai` `5bef5a8`, `AlaIchhe/dsh-antigravity-acp` v1.3.14). No refactor, no new
+permission surface. See `docs/upstream-tracking.md` for the full analysis and what was deferred.
+
+### Fixed
+
+- **Grok refresh tokens are no longer double-spent.** The token exchange now runs **inside**
+  `credentials.modifyRecord`, so the credential-store lock is held across the HTTP await. Previously
+  the POST happened outside the lock: two concurrent callers both redeemed the same rotating refresh
+  token, which can invalidate the grant and silently sign the user out. A second caller now waits,
+  sees the freshly written token, and returns it without another redemption.
+- **Antigravity cold start unions the official CLI model list.** When a session had already revealed
+  a model but nothing was cached on disk, the CLI union never ran and the picker stayed at that one
+  model. `#hasDiskCache` / `#initialCliUnionDone` now force one union per cold start, reset on account
+  switch. (A *partial warm* `catalog.json` is still served as-is — unchanged upstream behaviour, now
+  covered by a documenting test.)
+- **Grok output-token caps are read.** `max_completion_tokens` / `max_output_tokens` / `max_tokens`
+  are honoured, so Grok rows stop reporting `maxTokens: 0` and the cap reaches the route.
+- **Grok thinking tiers survive a sparse re-sync.** A detail call that fails or omits `capabilities`
+  no longer downgrades a model to `reasoningEfforts: false`; previously discovered tiers (including
+  `off`) and the known output cap are preserved. Declared `input_modalities` now win over the
+  price-derived vision guess.
+- Tests: 20 files, 214 tests.
+
+### Changed
+
+- `resolveGrokAccessToken` is restructured around `grokTokenNeedsRefresh()` and an internal
+  `exchangeGrokRefreshToken()`; `fetchGrokCatalog()` accepts the previous entries so the controller
+  can seed preservation from the stored catalog.
+
 ## 2.2.0 — 2026-12-09
 
 Integrates **Google Antigravity (ACP)** into **3rdPartyProvider** (adapted from

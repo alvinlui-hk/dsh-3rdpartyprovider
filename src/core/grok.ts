@@ -98,6 +98,7 @@ export interface GrokListedModel {
   id: string
   name: string
   contextWindow?: number
+  maxTokens?: number
   input: readonly ('text' | 'image')[]
   pricing: ModelPricingView
   createdAt?: number
@@ -106,6 +107,33 @@ export interface GrokListedModel {
 export interface GrokDetailedModel extends GrokListedModel {
   efforts?: readonly string[]
   defaultEffort?: string
+}
+
+const GROK_OUTPUT_LIMIT_FIELDS = ['max_completion_tokens', 'max_output_tokens', 'max_tokens'] as const
+
+/**
+ * xAI declares the output cap under any of these names. Without reading it every Grok row got
+ * `maxTokens: 0`, so the field was omitted from the route and the picker showed no output cap.
+ */
+export function grokOutputTokenLimit(source: unknown): number | undefined {
+  if (source === null || typeof source !== 'object') return undefined
+  const rec = source as Record<string, unknown>
+  for (const field of GROK_OUTPUT_LIMIT_FIELDS) {
+    const value = Number(rec[field])
+    if (Number.isInteger(value) && value > 0) return value
+  }
+  return undefined
+}
+
+/** Prefer the payload's declared modalities; fall back to the price-derived guess. */
+export function grokInputModalities(
+  payload: unknown,
+  fallback: readonly ('text' | 'image')[],
+): readonly ('text' | 'image')[] {
+  const raw = (payload as { input_modalities?: unknown } | null)?.input_modalities
+  if (!Array.isArray(raw)) return fallback
+  const modalities = raw.filter((v): v is 'text' | 'image' => v === 'text' || v === 'image')
+  return modalities.length > 0 ? modalities : fallback
 }
 
 export function resolveAuthorizationService(ctx: HostContextLike): AuthorizationServiceLike | undefined {
@@ -156,36 +184,21 @@ function extractOauthPayload(record: CredentialGrantRecordLike | undefined): Gro
   return payload as GrokOauthGrantPayload
 }
 
-/**
- * Return a valid xAI OAuth access token, refreshing it inside `credentials.modifyRecord`
- * when at or near expiry so concurrent `llm-pi-ai` refreshes cannot overwrite a newer token.
- */
-export async function resolveGrokAccessToken(
-  ctx: HostContextLike,
-  fetchImpl: typeof fetch = fetch,
-): Promise<string> {
-  if (typeof ctx.credentials.readRecord !== 'function') {
-    throw new StarapiError('GROK_SIGN_IN_REQUIRED', 'credential record API is unavailable')
-  }
-  const record = await ctx.credentials.readRecord(GROK_CREDENTIAL_KEY)
-  const payload = extractOauthPayload(record)
-  if (!payload) {
-    throw new StarapiError('GROK_SIGN_IN_REQUIRED', 'no xAI OAuth record')
-  }
-  if (typeof payload.access === 'string' && payload.access.length > 0) {
-    const expires = Number(payload.expires)
-    if (!Number.isFinite(expires) || expires > Date.now() + GROK_REFRESH_SKEW_MS) {
-      return payload.access
-    }
-  }
-  if (typeof payload.refresh !== 'string' || payload.refresh.length === 0) {
-    throw new StarapiError('GROK_SIGN_IN_REQUIRED', 'no xAI refresh token')
-  }
+/** True when the stored access token is missing, malformed, or at/near expiry. */
+export function grokTokenNeedsRefresh(expires: unknown, now: number, skewMs: number): boolean {
+  const value = Number(expires)
+  return !Number.isFinite(value) || value <= now + skewMs
+}
 
+/** Exchange a refresh token for a fresh access token. Runs **inside** the credential-store lock. */
+async function exchangeGrokRefreshToken(
+  refreshToken: string,
+  fetchImpl: typeof fetch,
+): Promise<GrokOauthGrantPayload> {
   const body = new URLSearchParams({
     grant_type: 'refresh_token',
     client_id: GROK_CLIENT_ID,
-    refresh_token: payload.refresh,
+    refresh_token: refreshToken,
   })
   let response: Response
   try {
@@ -196,10 +209,7 @@ export async function resolveGrokAccessToken(
       signal: AbortSignal.timeout(GROK_HTTP_TIMEOUT_MS),
     })
   } catch (error) {
-    throw new StarapiError(
-      'NETWORK',
-      error instanceof Error ? error.message : String(error),
-    )
+    throw new StarapiError('NETWORK', error instanceof Error ? error.message : String(error))
   }
 
   if (!response.ok) {
@@ -218,28 +228,83 @@ export async function resolveGrokAccessToken(
     typeof fresh.expires_in === 'number' && Number.isFinite(fresh.expires_in) && fresh.expires_in > 0
       ? fresh.expires_in
       : 3600
-  const nextPayload: GrokOauthGrantPayload = {
+  return {
     type: 'oauth',
     access: fresh.access_token,
-    refresh: typeof fresh.refresh_token === 'string' && fresh.refresh_token.length > 0 ? fresh.refresh_token : payload.refresh,
+    refresh:
+      typeof fresh.refresh_token === 'string' && fresh.refresh_token.length > 0
+        ? fresh.refresh_token
+        : refreshToken,
     expires: Date.now() + expiresInSec * 1000 - 5 * 60 * 1000,
   }
+}
 
-  if (typeof ctx.credentials.modifyRecord === 'function') {
-    const saved = await ctx.credentials.modifyRecord(GROK_CREDENTIAL_KEY, async (current) => {
-      const currentPayload = extractOauthPayload(current)
-      if (currentPayload && Number(currentPayload.expires) > Date.now() + GROK_REFRESH_SKEW_MS) {
-        return current
-      }
-      return { kind: 'grant', payload: nextPayload }
-    })
-    const savedPayload = extractOauthPayload(saved)
-    if (savedPayload && typeof savedPayload.access === 'string' && savedPayload.access.length > 0) {
-      return savedPayload.access
-    }
+/**
+ * Return a usable xAI OAuth access token.
+ *
+ * The refresh HTTP exchange runs **inside** `credentials.modifyRecord`, which holds the
+ * credential-store lock across the await. A second concurrent caller waits for that lock, then
+ * sees the token the first caller just wrote and returns it **without spending the rotating
+ * refresh token again**. Doing the POST outside the lock (the pre-2.2.1 behaviour, inherited from
+ * upstream before `5bef5a8`) let two callers both redeem the same refresh token, which can
+ * invalidate the grant and silently sign the user out.
+ */
+export async function resolveGrokAccessToken(
+  ctx: HostContextLike,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  if (typeof ctx.credentials.readRecord !== 'function') {
+    throw new StarapiError('GROK_SIGN_IN_REQUIRED', 'credential record API is unavailable')
+  }
+  const initial = extractOauthPayload(await ctx.credentials.readRecord(GROK_CREDENTIAL_KEY))
+  if (!initial) {
+    throw new StarapiError('GROK_SIGN_IN_REQUIRED', 'no xAI OAuth record')
+  }
+  if (
+    typeof initial.access === 'string'
+    && initial.access.length > 0
+    && !grokTokenNeedsRefresh(initial.expires, Date.now(), GROK_REFRESH_SKEW_MS)
+  ) {
+    return initial.access
+  }
+  if (typeof initial.refresh !== 'string' || initial.refresh.length === 0) {
+    throw new StarapiError('GROK_SIGN_IN_REQUIRED', 'no xAI refresh token')
   }
 
-  return nextPayload.access!
+  // No modifyRecord seam (older host / test double): fall back to a single unlocked exchange.
+  if (typeof ctx.credentials.modifyRecord !== 'function') {
+    const refreshed = await exchangeGrokRefreshToken(initial.refresh, fetchImpl)
+    return refreshed.access!
+  }
+
+  let exchanged: GrokOauthGrantPayload | undefined
+  const saved = await ctx.credentials.modifyRecord(GROK_CREDENTIAL_KEY, async (current) => {
+    const currentPayload = extractOauthPayload(current) ?? initial
+    // Another caller (or pi-ai) already refreshed while we waited for the lock.
+    if (
+      typeof currentPayload.access === 'string'
+      && currentPayload.access.length > 0
+      && !grokTokenNeedsRefresh(currentPayload.expires, Date.now(), GROK_REFRESH_SKEW_MS)
+    ) {
+      return current
+    }
+    const refreshToken =
+      typeof currentPayload.refresh === 'string' && currentPayload.refresh.length > 0
+        ? currentPayload.refresh
+        : initial.refresh
+    if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
+      throw new StarapiError('GROK_SIGN_IN_REQUIRED', 'no xAI refresh token')
+    }
+    exchanged = await exchangeGrokRefreshToken(refreshToken, fetchImpl)
+    return { kind: 'grant', payload: exchanged }
+  })
+
+  const savedPayload = extractOauthPayload(saved)
+  if (savedPayload && typeof savedPayload.access === 'string' && savedPayload.access.length > 0) {
+    return savedPayload.access
+  }
+  if (exchanged?.access) return exchanged.access
+  throw new StarapiError('GROK_TOKEN_REFRESH_FAILED', 'xAI token refresh did not persist an access token')
 }
 
 async function requestGrokJson(
@@ -333,11 +398,16 @@ export function parseGrokModels(payload: unknown): { models: GrokListedModel[]; 
     if (pLongOut !== undefined) pricing.longContextOutput = pLongOut
     if (Number.isFinite(longThreshold) && longThreshold > 0) pricing.longContextThreshold = longThreshold
 
+    const maxTokens = grokOutputTokenLimit(rec)
+    const priceGuess: readonly ('text' | 'image')[] =
+      Number.isFinite(imgPrice) && imgPrice > 0 ? ['text', 'image'] : ['text']
+
     models.push({
       id,
       name: grokDisplayName(id),
       ...(Number.isFinite(ctxLen) && ctxLen > 0 ? { contextWindow: ctxLen } : {}),
-      input: Number.isFinite(imgPrice) && imgPrice > 0 ? ['text', 'image'] : ['text'],
+      ...(maxTokens !== undefined ? { maxTokens } : {}),
+      input: grokInputModalities(rec, priceGuess),
       pricing,
       ...(Number.isFinite(created) && created > 0 ? { createdAt: created } : {}),
     })
@@ -367,8 +437,57 @@ export function buildGrokModelEntry(model: GrokDetailedModel): BuiltModelEntry {
     name: model.name,
     input: [...model.input],
     ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+    ...(model.maxTokens !== undefined ? { maxTokens: model.maxTokens } : {}),
     reasoningEfforts: grokReasoningEffortsFor(model.efforts),
     ...(hasPricing ? { pricing: model.pricing } : {}),
+  }
+}
+
+/**
+ * Merge a detail payload onto a listed model without losing what we already knew.
+ *
+ * xAI sometimes omits `capabilities` (or the detail call fails). Previously that produced
+ * `reasoningEfforts: false`, silently dropping tiers discovered on an earlier sync.
+ */
+export function mergeGrokModelDetail(
+  listed: GrokListedModel,
+  detailPayload: unknown,
+  previous?: BuiltModelEntry,
+): GrokDetailedModel {
+  const detail =
+    detailPayload !== null && typeof detailPayload === 'object'
+      ? (detailPayload as Record<string, unknown>)
+      : undefined
+  const capabilities =
+    detail && typeof detail.capabilities === 'object' && detail.capabilities !== null
+      ? (detail.capabilities as Record<string, unknown>)
+      : undefined
+
+  const declared = Array.isArray(capabilities?.reasoning_effort)
+    ? capabilities.reasoning_effort.filter((v): v is string => typeof v === 'string')
+    : undefined
+  const previousEfforts =
+    previous?.reasoningEfforts && typeof previous.reasoningEfforts === 'object'
+      ? Object.keys(previous.reasoningEfforts).map((k) => (k === 'off' ? 'none' : k))
+      : undefined
+  const efforts = declared && declared.length > 0 ? declared : previousEfforts
+
+  const defaultEffort =
+    typeof capabilities?.default_reasoning_effort === 'string'
+      ? capabilities.default_reasoning_effort
+      : undefined
+
+  const detailLimit = grokOutputTokenLimit(detail) ?? grokOutputTokenLimit(capabilities)
+  const maxTokens = detailLimit ?? listed.maxTokens ?? previous?.maxTokens
+  const contextWindow = listed.contextWindow ?? previous?.contextWindow
+
+  return {
+    ...listed,
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+    input: grokInputModalities(detail, listed.input),
+    ...(efforts && efforts.length > 0 ? { efforts } : {}),
+    ...(defaultEffort ? { defaultEffort } : {}),
   }
 }
 
@@ -377,6 +496,8 @@ export async function fetchGrokCatalog(
   fetchImpl: typeof fetch = fetch,
   logger?: HostContextLike['logger'],
   onProgress?: (done: number, total: number) => void,
+  /** Previously stored entries, so a failed/sparse detail call cannot erase known tiers. */
+  previousEntries?: readonly BuiltModelEntry[],
 ): Promise<{ entries: BuiltModelEntry[]; skipped: string[] }> {
   const listPayload = await requestGrokJson(GROK_MODELS_URL, token, fetchImpl)
   const { models, skipped } = parseGrokModels(listPayload)
@@ -387,32 +508,21 @@ export async function fetchGrokCatalog(
   let done = 0
   onProgress?.(0, models.length)
 
+  const previousById = new Map((previousEntries ?? []).map((entry) => [entry.id, entry]))
+
   const detailed = await mapLimit(models, PROBE_CONCURRENCY, async (model): Promise<GrokDetailedModel> => {
+    const previous = previousById.get(model.id)
     try {
-      const detailPayload = (await requestGrokJson(
+      const detailPayload = await requestGrokJson(
         `${GROK_MODELS_URL}/${encodeURIComponent(model.id)}`,
         token,
         fetchImpl,
-      )) as Record<string, unknown> | null
-      const capabilities =
-        detailPayload && typeof detailPayload.capabilities === 'object' && detailPayload.capabilities !== null
-          ? (detailPayload.capabilities as Record<string, unknown>)
-          : undefined
-      const efforts = Array.isArray(capabilities?.reasoning_effort)
-        ? capabilities.reasoning_effort.filter((v): v is string => typeof v === 'string')
-        : undefined
-      const defaultEffort =
-        typeof capabilities?.default_reasoning_effort === 'string'
-          ? capabilities.default_reasoning_effort
-          : undefined
-      return {
-        ...model,
-        ...(efforts ? { efforts } : {}),
-        ...(defaultEffort ? { defaultEffort } : {}),
-      }
+      )
+      return mergeGrokModelDetail(model, detailPayload, previous)
     } catch (error) {
       logger?.warn?.(`starapi: could not read Grok model capabilities for "${model.id}": ${error instanceof Error ? error.message : String(error)}`)
-      return model
+      // Keep whatever the previous sync established instead of downgrading to "no tiers".
+      return mergeGrokModelDetail(model, undefined, previous)
     } finally {
       done += 1
       onProgress?.(done, models.length)

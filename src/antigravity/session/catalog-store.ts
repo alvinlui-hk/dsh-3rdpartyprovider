@@ -131,6 +131,8 @@ export class CatalogStore {
   #modelThoughtLevels = new Map<string, ThoughtLevelSelector>()
   #imageSupported: boolean | undefined
   #cacheLoaded = false
+  #hasDiskCache = false
+  #initialCliUnionDone = false
   #cacheLoading: Promise<void> | undefined
   #cliRefreshing: Promise<void> | undefined
   #cliEpoch = 0
@@ -153,9 +155,14 @@ export class CatalogStore {
     this.#options.onCatalogChanged?.()
   }
 
+  get shrinkDetected(): boolean {
+    return this.#catalogShrinkDetected
+  }
+
   clearCliModels(): void {
     this.#cliEpoch += 1
     this.#cliRefreshing = undefined
+    this.#initialCliUnionDone = false
     if (this.#cliModels.size === 0 && this.#cliFamilyTiers.size === 0) return
     this.#cliModels.clear()
     this.#cliFamilyTiers.clear()
@@ -429,7 +436,15 @@ export class CatalogStore {
   /** 给设置页展示的完整模型列表（不含隐藏过滤，以便重新启用）。 */
   async listAllModels(provider = PROVIDER_ID): Promise<LlmModelInfo[]> {
     await this.#ensureCacheLoaded()
-    if ((this.#acpModels.size === 0 || this.#catalogShrinkDetected) && this.#cliModels.size === 0) {
+    // Cold start must union the official CLI list even when a warm disk cache exists, otherwise a
+    // partial cached catalog (e.g. a single model observed from one session) is served forever.
+    const needsColdStartUnion =
+      !this.#hasDiskCache && !this.#initialCliUnionDone && this.#options.loadCliModels !== undefined
+    if (
+      (this.#acpModels.size === 0 || this.#catalogShrinkDetected || needsColdStartUnion)
+      && this.#cliModels.size === 0
+    ) {
+      this.#initialCliUnionDone = true
       await this.refreshCliModels(false)
     }
     const merged = new Map<string, CatalogModelEntry>()
@@ -556,6 +571,7 @@ export class CatalogStore {
         const parsed = JSON.parse(raw) as Partial<CatalogCacheFile>
         if (parsed.format !== CATALOG_CACHE_FORMAT) return
         if (Array.isArray(parsed.models)) {
+          if (parsed.models.length > 0) this.#hasDiskCache = true
           for (const row of parsed.models) {
             if (!row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string') continue
             const diskWindow = typeof row.contextWindow === 'number' && row.contextWindow > 0
