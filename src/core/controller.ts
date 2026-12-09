@@ -40,6 +40,7 @@ import { normalizeKey, redact, StarapiError } from './errors.js'
 import { FAMILIES, rootFor } from './families.js'
 import type { BuiltModelEntry, FamilyDefinition, StoredModelLike } from './families.js'
 import { planCatalogModels, scanCatalogModels, unsupportedConfiguredIds } from './catalog-providers.js'
+import { planSupports } from './families.js'
 import { PlanController } from './plan-controller.js'
 import {
   deleteGrokCredential,
@@ -664,10 +665,18 @@ export class ThirdPartyController {
     }
     if (this._jobs[group].running) throw new StarapiError('BUSY', 'a connect run is in progress')
     const profile = this._backend.readProfile(family)
-    const raw = profile?.models
-    if (!Array.isArray(raw)) return this.getGroupState(group)
+    const raw = Array.isArray(profile?.models) ? profile!.models! : []
+    const catalogRows = this._catalog.get(group)?.models ?? []
 
-    const allowed = new Set(unsupportedConfiguredIds(family, profile))
+    // The route may already be correct while the catalog still holds stale rows (an earlier prune
+    // removed them from the route only). Considering the profile alone would make such leftovers
+    // impossible to clear, so the allow-list spans both sources.
+    const allowed = new Set<string>([
+      ...unsupportedConfiguredIds(family, profile),
+      ...catalogRows
+        .map((m) => (typeof m?.id === 'string' ? m.id : ''))
+        .filter((id) => id.length > 0 && !planSupports(family.id, id)),
+    ])
     const target = new Set(ids.filter((id) => allowed.has(id)))
     if (target.size === 0) return this.getGroupState(group)
 
@@ -676,11 +685,15 @@ export class ThirdPartyController {
     const visible = kept.filter(
       (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
     )
-    await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
+    // Only rewrite the route when it actually still contains a targeted row.
+    if (kept.length !== raw.length) {
+      await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
+    }
     // Drop them from the catalog too: hydrateFromProfile deliberately retains hidden models so they
     // can be re-shown, which would otherwise resurrect the pruned rows in the card forever.
     this._catalog.removeModels(group, [...target])
-    this._catalog.setConnected(group, kept as BuiltModelEntry[], this._catalog.get(group)?.report ?? {
+    const catalogKept = (this._catalog.get(group)?.models ?? kept) as BuiltModelEntry[]
+    this._catalog.setConnected(group, catalogKept, this._catalog.get(group)?.report ?? {
       at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false,
     }, profile)
     // Any leftover hide keys for the removed IDs are inert; they are left alone rather than

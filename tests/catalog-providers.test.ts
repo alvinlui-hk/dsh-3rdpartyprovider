@@ -320,6 +320,29 @@ describe('plan allowlist and explicit pruning', () => {
     await h.controller.disposeAsync()
   })
 
+  it('clears stale catalog rows even when the route was already pruned', async () => {
+    // Regression: after an earlier prune the route held only supported models, so an allow-list
+    // built from the profile alone was empty and prune returned early — the stale catalog rows
+    // (and the "remove 8 off-plan models" button) could never be cleared.
+    const h = harness({
+      minimax: { apiKeyEnv: 'MINIMAX_API_KEY', models: [{ id: 'MiniMax-M4' }, { id: 'MiniMax-M3.1-Flash' }] },
+    }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
+
+    // Seed the catalog with off-plan rows the route no longer has.
+    const store = (h.controller as unknown as { _catalog: { setConnected: (g: string, m: unknown[], r: unknown) => void } })._catalog
+    store.setConnected('minimax', [
+      { id: 'MiniMax-M4' }, { id: 'MiniMax-M3.1-Flash' }, { id: 'MiniMax-M3' }, { id: 'MiniMax-M2.7' },
+    ], { at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false })
+    expect((await h.controller.getGroupState('minimax')).models).toHaveLength(4)
+
+    await h.controller.pruneCatalogModels('minimax', ['MiniMax-M3', 'MiniMax-M2.7'])
+    const after = await h.controller.getGroupState('minimax')
+    expect(after.models.map((m) => m.id)).toEqual(['MiniMax-M4', 'MiniMax-M3.1-Flash'])
+    // The route was already correct, so it must not be rewritten needlessly.
+    expect(h.providers().minimax!.models!.map((m) => m.id)).toEqual(['MiniMax-M4', 'MiniMax-M3.1-Flash'])
+    await h.controller.disposeAsync()
+  })
+
   it('refuses to prune a model the plan actually supports', async () => {
     const h = harness({ minimax: { models: [{ id: 'MiniMax-M4' }] } }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
     await h.controller.pruneCatalogModels('minimax', ['MiniMax-M4'])
