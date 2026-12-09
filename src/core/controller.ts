@@ -36,6 +36,7 @@ import { normalizeKey, redact, StarapiError } from './errors.js'
 import { FAMILIES, rootFor } from './families.js'
 import type { BuiltModelEntry, FamilyDefinition, StoredModelLike } from './families.js'
 import { planCatalogModels, scanCatalogModels, unsupportedConfiguredIds } from './catalog-providers.js'
+import { PlanController } from './plan-controller.js'
 import {
   deleteGrokCredential,
   fetchGrokCatalog,
@@ -144,6 +145,16 @@ export class ThirdPartyController {
   get antigravity(): AntigravityHostController | undefined {
     return this._antigravity
   }
+
+  /** Coding-plan quota readers (Qwen / Z.ai / MiniMax), merged from dsh-coding-plan-usage. */
+  get plans(): PlanController {
+    if (!this._plans) {
+      this._plans = new PlanController(this._ctx, { fetchImpl: this._fetchImpl })
+    }
+    return this._plans
+  }
+
+  private _plans?: PlanController
 
   private resolveRoot(family: FamilyDefinition): string {
     return rootFor(family, this._config)
@@ -794,6 +805,7 @@ export class ThirdPartyController {
       /* already settled */
     }
     await this._antigravity?.dispose()
+    await this._plans?.disposeAsync()
   }
 
   invalidateUsageCache(gateway?: GatewayId): void {

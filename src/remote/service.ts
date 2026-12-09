@@ -11,6 +11,8 @@ import {
   PACKAGE_NAME,
   parseGroupRequest,
   parseReadUsageRequest,
+  parsePlanSignInRequest,
+  parsePlanUsageRequest,
   parsePruneCatalogRequest,
   parseRemoveGroupRequest,
   parseStartConnectRequest,
@@ -152,6 +154,39 @@ export class StarapiRemoteService extends TypertRemoteService {
   async pruneCatalogModels(request: unknown): Promise<GroupStateView> {
     const parsed = parsePruneCatalogRequest(request)
     return this._controller.pruneCatalogModels(parsed.group, parsed.ids)
+  }
+
+  async planUsage(request?: unknown): Promise<unknown> {
+    const parsed = parsePlanUsageRequest(request)
+    const plans = this._controller.plans
+    if (!plans) return []
+    if (parsed.provider) return [await plans.readUsage(parsed.provider, parsed.force === true)]
+    return plans.readAll(parsed.force === true)
+  }
+
+  async planSignIn(request: unknown): Promise<unknown> {
+    const parsed = parsePlanSignInRequest(request)
+    const plans = this._controller.plans
+    if (!plans) throw new Error('coding-plan support is unavailable')
+    return plans.signIn(parsed.cookie)
+  }
+
+  async planSignOut(): Promise<unknown> {
+    const plans = this._controller.plans
+    if (!plans) throw new Error('coding-plan support is unavailable')
+    return plans.signOut()
+  }
+
+  async planLogin(): Promise<unknown> {
+    const plans = this._controller.plans
+    if (!plans) throw new Error('coding-plan support is unavailable')
+    return plans.startLogin()
+  }
+
+  async planCancel(): Promise<unknown> {
+    const plans = this._controller.plans
+    if (!plans) throw new Error('coding-plan support is unavailable')
+    return plans.cancelLogin()
   }
 
   async readUsage(request?: unknown): Promise<UsageSnapshot> {

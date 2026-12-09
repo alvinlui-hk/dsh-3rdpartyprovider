@@ -62,6 +62,7 @@ function createFakeClientApi(initialGroups?: Partial<Record<GroupId, GroupStateV
     startConnect: async (group) => groups[group],
     removeGroup: async (group) => groups[group],
     pruneCatalogModels: async (g: never) => { throw new Error("not used") },
+    planUsage: async () => [], planSignIn: async () => { throw new Error("not used") }, planSignOut: async () => { throw new Error("not used") }, planLogin: async () => { throw new Error("not used") }, planCancel: async () => { throw new Error("not used") },
     startGrokSignIn: async () => groups['grok-xai'],
     cancelGrokSignIn: async () => groups['grok-xai'],
     testModel: async ({ group, model, effort }) => ({

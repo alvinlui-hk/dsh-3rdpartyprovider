@@ -19,6 +19,8 @@ import type {
   ImportRefreshTokenRequest,
   InstallCliResult,
   ListModelsRequest,
+  PlanProvider,
+  PlanUsageView,
   MaintainStorageRequest,
   ModelsResult,
   QuotaSnapshot,
@@ -108,6 +110,11 @@ interface RawStarapiRemoteFace {
   startConnect?(req: StartConnectRequest): Promise<unknown>
   removeGroup?(req: RemoveGroupRequest): Promise<unknown>
   pruneCatalogModels?(req: { group: GroupId; ids: readonly string[] }): Promise<unknown>
+  planUsage?(req: { provider?: PlanProvider; force?: boolean }): Promise<unknown>
+  planSignIn?(req: { cookie: string }): Promise<unknown>
+  planSignOut?(): Promise<unknown>
+  planLogin?(): Promise<unknown>
+  planCancel?(): Promise<unknown>
   readUsage?(req?: ReadUsageRequest): Promise<unknown>
   testModel?(req: TestModelRequest): Promise<unknown>
   /** v2.1.0+: Grok xAI device-code OAuth controls. */
@@ -141,6 +148,11 @@ export interface StarapiClientApi {
   startConnect(group: GroupId, key?: string): Promise<GroupStateView>
   removeGroup(group: GroupId, forgetKey?: boolean): Promise<GroupStateView>
   pruneCatalogModels(group: GroupId, ids: readonly string[]): Promise<GroupStateView>
+  planUsage(provider?: PlanProvider, force?: boolean): Promise<PlanUsageView[]>
+  planSignIn(cookie: string): Promise<PlanUsageView>
+  planSignOut(): Promise<PlanUsageView>
+  planLogin(): Promise<PlanUsageView>
+  planCancel(): Promise<PlanUsageView>
   testModel(req: TestModelRequest): Promise<TestModelResult>
   startGrokSignIn(): Promise<GroupStateView>
   cancelGrokSignIn(): Promise<GroupStateView>
@@ -367,6 +379,29 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
       invalidateGateway(GROUP_META[group].gateway)
       for (const fn of stateListeners) fn()
       return next
+    },
+
+    async planUsage(provider, force = false) {
+      const rows = await call<PlanUsageView[]>((face) =>
+        face.planUsage?.({ ...(provider ? { provider } : {}), ...(force ? { force: true } : {}) }),
+      )
+      return Array.isArray(rows) ? rows : []
+    },
+
+    async planSignIn(cookie) {
+      return call<PlanUsageView>((face) => face.planSignIn?.({ cookie }))
+    },
+
+    async planSignOut() {
+      return call<PlanUsageView>((face) => face.planSignOut?.())
+    },
+
+    async planLogin() {
+      return call<PlanUsageView>((face) => face.planLogin?.())
+    },
+
+    async planCancel() {
+      return call<PlanUsageView>((face) => face.planCancel?.())
     },
 
     testModel(req) {

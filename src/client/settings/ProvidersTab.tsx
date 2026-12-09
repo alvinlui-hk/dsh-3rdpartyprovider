@@ -19,6 +19,8 @@ import {
 import type { Tone } from 'dsh-provider-ui'
 import { CATALOG_GROUP_IDS, GROUP_META, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
 import { PLAN_SUPPORTED_MODELS } from '../../core/families.js'
+import type { PlanProvider } from '../../shared/rpc-contract.js'
+import { PlanQuotaPanel } from './PlanQuotaPanel.js'
 import type {
   CatalogGroupId,
   GatewayId,
@@ -1012,9 +1014,17 @@ function CatalogProviderCard({
         ) : null}
 
         <span className="dpui-field-desc">{t('catalog.appendOnlyHint')}</span>
+
+        <PlanQuotaPanel provider={PLAN_PROVIDER_FOR_GROUP[groupId]} api={api} t={t} />
       </div>
     </Card>
   )
+}
+
+const PLAN_PROVIDER_FOR_GROUP: Record<CatalogGroupId, PlanProvider> = {
+  'qwen-plan': 'qwen',
+  zai: 'zai',
+  minimax: 'minimax',
 }
 
 function catalogKeyRef(groupId: CatalogGroupId): string {

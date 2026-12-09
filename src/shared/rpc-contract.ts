@@ -478,6 +478,81 @@ export function parseStartConnectRequest(value: unknown): StartConnectRequest {
   }
 }
 
+// ---- coding-plan quota (merged from dsh-coding-plan-usage) ----
+
+export const PLAN_PROVIDERS = ['qwen', 'zai', 'minimax'] as const
+export type PlanProvider = (typeof PLAN_PROVIDERS)[number]
+
+export interface PlanUsageView {
+  provider: PlanProvider
+  configured: boolean
+  status: 'idle' | 'pending' | 'authorized'
+  error: string | null
+  usage: Record<string, unknown> | null
+  fetchedAt: number
+}
+
+export interface PlanUsageRequest {
+  provider?: PlanProvider
+  force?: boolean
+}
+
+export function parsePlanUsageRequest(value: unknown): PlanUsageRequest {
+  if (value === undefined || value === null) return {}
+  if (!isRecord(value)) throw new TypeError('Invalid PlanUsageRequest')
+  if (value.provider !== undefined && !(PLAN_PROVIDERS as readonly string[]).includes(String(value.provider))) {
+    throw new TypeError('Invalid PlanUsageRequest.provider')
+  }
+  if (value.force !== undefined && typeof value.force !== 'boolean') {
+    throw new TypeError('Invalid PlanUsageRequest.force')
+  }
+  return {
+    ...(value.provider !== undefined ? { provider: value.provider as PlanProvider } : {}),
+    ...(value.force === true ? { force: true } : {}),
+  }
+}
+
+export function parsePlanUsageView(value: unknown): PlanUsageView {
+  if (
+    !isRecord(value)
+    || !(PLAN_PROVIDERS as readonly string[]).includes(String(value.provider))
+    || typeof value.configured !== 'boolean'
+    || typeof value.fetchedAt !== 'number'
+  ) {
+    throw new TypeError('Invalid PlanUsageView')
+  }
+  const status = value.status
+  if (status !== 'idle' && status !== 'pending' && status !== 'authorized') {
+    throw new TypeError('Invalid PlanUsageView.status')
+  }
+  if (value.error !== null && typeof value.error !== 'string') throw new TypeError('Invalid PlanUsageView.error')
+  if (value.usage !== null && !isRecord(value.usage)) throw new TypeError('Invalid PlanUsageView.usage')
+  return {
+    provider: value.provider as PlanProvider,
+    configured: value.configured,
+    status,
+    error: (value.error as string | null) ?? null,
+    usage: (value.usage as Record<string, unknown> | null) ?? null,
+    fetchedAt: value.fetchedAt,
+  }
+}
+
+export function parsePlanUsageList(value: unknown): PlanUsageView[] {
+  if (!Array.isArray(value)) throw new TypeError('Invalid PlanUsageList')
+  return value.map(parsePlanUsageView)
+}
+
+export interface PlanSignInRequest {
+  cookie: string
+}
+
+export function parsePlanSignInRequest(value: unknown): PlanSignInRequest {
+  if (!isRecord(value) || typeof value.cookie !== 'string' || value.cookie.length === 0) {
+    throw new TypeError('Invalid PlanSignInRequest')
+  }
+  return { cookie: value.cookie }
+}
+
 export interface PruneCatalogRequest {
   group: GroupId
   ids: string[]
@@ -643,6 +718,32 @@ export const STARAPI_REMOTE_INVOCATIONS: readonly InvocationDescriptor[] = [
     'pruneCatalogModels',
     strictCodec(`${PACKAGE_NAME}#PruneCatalogRequest`, parsePruneCatalogRequest),
     groupStateCodec,
+  ),
+  directMethod(
+    'planUsage',
+    strictCodec(`${PACKAGE_NAME}#PlanUsageRequest`, parsePlanUsageRequest),
+    strictCodec(`${PACKAGE_NAME}#PlanUsageList`, parsePlanUsageList),
+    true,
+  ),
+  directMethod(
+    'planSignIn',
+    strictCodec(`${PACKAGE_NAME}#PlanSignInRequest`, parsePlanSignInRequest),
+    strictCodec(`${PACKAGE_NAME}#PlanUsageView`, parsePlanUsageView),
+  ),
+  directMethod(
+    'planSignOut',
+    undefined,
+    strictCodec(`${PACKAGE_NAME}#PlanUsageView`, parsePlanUsageView),
+  ),
+  directMethod(
+    'planLogin',
+    undefined,
+    strictCodec(`${PACKAGE_NAME}#PlanUsageView`, parsePlanUsageView),
+  ),
+  directMethod(
+    'planCancel',
+    undefined,
+    strictCodec(`${PACKAGE_NAME}#PlanUsageView`, parsePlanUsageView),
   ),
   directMethod(
     'readUsage',
