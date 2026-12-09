@@ -28,15 +28,28 @@ export const SETTINGS_ENTRY_ID = 'starapi'
 export const RELAY_GROUP_IDS = ['claude', 'codex', 'rc-claude', 'rc-codex'] as const
 export type RelayGroupId = (typeof RELAY_GROUP_IDS)[number]
 
-export const GROUP_IDS = ['claude', 'codex', 'rc-claude', 'rc-codex', 'grok-xai'] as const
+/** Built-in `llm-pi-ai` catalog providers authenticated with a plain API key (v2.3.0). */
+export const CATALOG_GROUP_IDS = ['qwen-plan', 'zai', 'minimax'] as const
+export type CatalogGroupId = (typeof CATALOG_GROUP_IDS)[number]
+
+export const GROUP_IDS = ['claude', 'codex', 'rc-claude', 'rc-codex', 'grok-xai', ...CATALOG_GROUP_IDS] as const
 export type GroupId = (typeof GROUP_IDS)[number]
 export type TestGroupId = GroupId | typeof AGY_PROVIDER_ID
 
-export const PROVIDER_IDS = ['starapi-claude', 'starapi-codex', 'rc-claude', 'rc-codex', 'xai'] as const
+export const PROVIDER_IDS = [
+  'starapi-claude',
+  'starapi-codex',
+  'rc-claude',
+  'rc-codex',
+  'xai',
+  'qwen-token-plan',
+  'zai',
+  'minimax',
+] as const
 export type ProviderId = (typeof PROVIDER_IDS)[number]
 export type TestProviderId = ProviderId | typeof AGY_PROVIDER_ID
 
-export const GATEWAY_IDS = ['starapi', 'rc', 'xai'] as const
+export const GATEWAY_IDS = ['starapi', 'rc', 'xai', 'qwen', 'zai', 'minimax'] as const
 export type GatewayId = (typeof GATEWAY_IDS)[number]
 
 export const EFFORT_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -46,10 +59,15 @@ export interface GroupStaticMeta {
   readonly id: GroupId
   readonly providerId: ProviderId
   readonly gateway: GatewayId
-  readonly relayLabel: 'StarAPI' | 'RC' | 'xAI'
+  readonly relayLabel: 'StarAPI' | 'RC' | 'xAI' | 'Qwen' | 'Z.ai' | 'MiniMax'
   readonly displayName: string
   readonly defaultRoot: string
-  readonly authKind: 'api-key' | 'oauth'
+  /**
+   * `api-key`     — we own the route (`api` + `baseURL` written by us).
+   * `oauth`       — built-in catalog provider using a DSH OAuth grant (`xai`).
+   * `catalog-key` — built-in catalog provider using a plain API key; we only manage `models`.
+   */
+  readonly authKind: 'api-key' | 'oauth' | 'catalog-key'
 }
 
 export const GROUP_META: Readonly<Record<GroupId, GroupStaticMeta>> = {
@@ -98,6 +116,37 @@ export const GROUP_META: Readonly<Record<GroupId, GroupStaticMeta>> = {
     defaultRoot: 'https://api.x.ai',
     authKind: 'oauth',
   },
+  'qwen-plan': {
+    id: 'qwen-plan',
+    providerId: 'qwen-token-plan',
+    gateway: 'qwen',
+    relayLabel: 'Qwen',
+    displayName: 'Qwen Token Plan',
+    defaultRoot: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+    authKind: 'catalog-key',
+  },
+  zai: {
+    id: 'zai',
+    providerId: 'zai',
+    gateway: 'zai',
+    relayLabel: 'Z.ai',
+    displayName: 'Z.ai GLM Coding Plan',
+    defaultRoot: 'https://api.z.ai/api/coding/paas/v4',
+    authKind: 'catalog-key',
+  },
+  minimax: {
+    id: 'minimax',
+    providerId: 'minimax',
+    gateway: 'minimax',
+    relayLabel: 'MiniMax',
+    displayName: 'MiniMax Coding Plan',
+    defaultRoot: 'https://api.minimax.io/anthropic',
+    authKind: 'catalog-key',
+  },
+}
+
+export function isCatalogGroupId(value: unknown): value is CatalogGroupId {
+  return typeof value === 'string' && (CATALOG_GROUP_IDS as readonly string[]).includes(value)
 }
 
 export function isRelayGroupId(value: unknown): value is RelayGroupId {
@@ -300,6 +349,8 @@ export type SyncOutcome =
   | 'skipped:repair'
   | 'skipped:running'
   | 'skipped:no-editor'
+  /** Built-in DSH provider: hiding every model would delete the user's own provider config. */
+  | 'skipped:catalog-protected'
 
 export interface GroupSyncRecord {
   /** Epoch milliseconds when the outcome was recorded. */

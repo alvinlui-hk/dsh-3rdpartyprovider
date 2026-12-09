@@ -17,8 +17,9 @@ import {
   Tag,
 } from 'dsh-provider-ui'
 import type { Tone } from 'dsh-provider-ui'
-import { GROUP_META, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
+import { CATALOG_GROUP_IDS, GROUP_META, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
 import type {
+  CatalogGroupId,
   GatewayId,
   GroupId,
   GroupStateView,
@@ -829,6 +830,139 @@ export function ProvidersTab({
         onStateUpdated={onGroupUpdated}
         t={t}
       />
+      {CATALOG_GROUP_IDS.map((id) => (
+        <CatalogProviderCard
+          key={id}
+          groupId={id}
+          state={groups[id]}
+          api={api}
+          onStateUpdated={onGroupUpdated}
+          t={t}
+        />
+      ))}
     </div>
   )
+}
+
+/**
+ * Built-in DSH catalog provider (`qwen-token-plan` / `zai` / `minimax`).
+ *
+ * The key and the endpoint belong to DSH's own Models settings, so this card never asks for a key
+ * and never removes the provider. It only rescans the live model list and appends new IDs.
+ */
+function CatalogProviderCard({
+  groupId,
+  state,
+  api,
+  onStateUpdated,
+  t,
+}: {
+  groupId: CatalogGroupId
+  state: GroupStateView | undefined
+  api: StarapiClientApi
+  onStateUpdated: (next: GroupStateView) => void
+  t: TranslateFn
+}) {
+  const meta = GROUP_META[groupId]
+  const [busy, setBusy] = React.useState(false)
+  const [localError, setLocalError] = React.useState<string | null>(null)
+  const aliveRef = React.useRef(true)
+
+  React.useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
+  const running = state?.job.running === true
+  const keySet = state?.keySet === true
+  const configured = state?.configured === true
+  const total = state?.models.length ?? 0
+  const visible = state?.models.filter((m) => !m.hidden).length ?? 0
+
+  let badgeLabel = t('badge.checking')
+  let badgeTone: Tone = 'idle'
+  if (state) {
+    if (running) {
+      badgeLabel = t('badge.working')
+      badgeTone = 'warn'
+    } else if (!keySet) {
+      badgeLabel = t('catalog.badge.noKey')
+      badgeTone = 'warn'
+    } else if (configured) {
+      badgeLabel = t('badge.ready')
+      badgeTone = 'ok'
+    } else {
+      badgeLabel = t('catalog.badge.usingBuiltin')
+      badgeTone = 'idle'
+    }
+  }
+
+  const jobFailed =
+    !running && state?.job.phase === 'failed' && state.job.error
+      ? formatErrorText(t, { code: state.job.error, detail: state.job.detail ?? '' }, meta.relayLabel)
+      : null
+  const activeError = localError ?? jobFailed
+
+  const scan = async () => {
+    if (busy || running) return
+    setBusy(true)
+    setLocalError(null)
+    try {
+      const next = await api.startConnect(groupId)
+      if (aliveRef.current) onStateUpdated(next)
+    } catch (err) {
+      if (aliveRef.current) setLocalError(formatErrorText(t, err, meta.relayLabel))
+    } finally {
+      if (aliveRef.current) setBusy(false)
+    }
+  }
+
+  const addedText =
+    !running && state?.job.phase === 'done' && state.job.detail ? state.job.detail : null
+
+  return (
+    <Card as="article" active={configured && keySet} data-testid={`catalog-card-${groupId}`}>
+      <div style={{ display: 'grid', gap: '10px' }}>
+        <Row between>
+          <Row>
+            <StatusDot tone={badgeTone} />
+            <strong>{t(`group.title.${groupId}`)}</strong>
+            <Tag tone="brand">{meta.relayLabel}</Tag>
+            <Tag tone={badgeTone}>{badgeLabel}</Tag>
+            {configured && total > 0 ? (
+              <Tag>{t('badge.modelsCount', { visible, total })}</Tag>
+            ) : null}
+          </Row>
+        </Row>
+
+        <p className="dpui-muted" style={{ margin: 0 }}>
+          {t(`catalog.intro.${groupId}`)}
+        </p>
+
+        {!keySet ? <Notice kind="warn">{t('catalog.noKeyHint', { ref: catalogKeyRef(groupId) })}</Notice> : null}
+        {activeError ? <Notice kind="error">{activeError}</Notice> : null}
+        {addedText ? <Notice kind="ok">{addedText}</Notice> : null}
+
+        <Row>
+          <Button
+            variant="primary"
+            disabled={busy || running || !keySet}
+            onClick={() => { void scan() }}
+          >
+            {running ? t('catalog.scanning') : t('catalog.scan')}
+          </Button>
+        </Row>
+
+        <span className="dpui-field-desc">{t('catalog.appendOnlyHint')}</span>
+      </div>
+    </Card>
+  )
+}
+
+function catalogKeyRef(groupId: CatalogGroupId): string {
+  if (groupId === 'qwen-plan') return 'QWEN_TOKEN_PLAN_API_KEY'
+  if (groupId === 'zai') return 'ZAI_API_KEY'
+  return 'MINIMAX_API_KEY'
 }

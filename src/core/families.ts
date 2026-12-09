@@ -384,7 +384,7 @@ export function grokRepairReasons(profile: StoredProviderProfile | undefined): s
 export interface FamilyDefinition {
   readonly id: GroupId
   readonly providerId: ProviderId
-  readonly authKind: 'api-key' | 'oauth'
+  readonly authKind: 'api-key' | 'oauth' | 'catalog-key'
   readonly keyRef: string
   readonly displayName: string
   readonly api: 'anthropic-messages' | 'openai-responses'
@@ -503,6 +503,80 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
     entry: buildCodexEntry,
     repairReasons: grokRepairReasons,
   },
+  'qwen-plan': {
+    id: 'qwen-plan',
+    providerId: 'qwen-token-plan',
+    authKind: 'catalog-key',
+    keyRef: 'QWEN_TOKEN_PLAN_API_KEY',
+    displayName: 'Qwen Token Plan',
+    api: 'openai-responses',
+    gateway: 'qwen',
+    defaultRoot: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+    baseFor: (root) => root,
+    managedBaseUrl: () => undefined,
+    compat: undefined,
+    defaultLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    isModel: (id) => !QWEN_NON_CHAT.test(id) && !CATALOG_ROUTER_IDS.has(id),
+    isListedNonChat: (id) => QWEN_NON_CHAT.test(id) || CATALOG_ROUTER_IDS.has(id),
+    probeKind: 'codex',
+    entry: buildCodexEntry,
+    repairReasons: catalogRepairReasons,
+  },
+  zai: {
+    id: 'zai',
+    providerId: 'zai',
+    authKind: 'catalog-key',
+    keyRef: 'ZAI_API_KEY',
+    displayName: 'Z.ai GLM Coding Plan',
+    api: 'openai-responses',
+    gateway: 'zai',
+    defaultRoot: 'https://api.z.ai/api/coding/paas/v4',
+    baseFor: (root) => root,
+    managedBaseUrl: () => undefined,
+    compat: undefined,
+    defaultLevels: ['low', 'high', 'max'],
+    isModel: (id) => /^glm-/i.test(id) && !ZAI_NON_CHAT.test(id),
+    isListedNonChat: (id) => ZAI_NON_CHAT.test(id),
+    probeKind: 'codex',
+    entry: buildCodexEntry,
+    repairReasons: catalogRepairReasons,
+  },
+  minimax: {
+    id: 'minimax',
+    providerId: 'minimax',
+    authKind: 'catalog-key',
+    keyRef: 'MINIMAX_API_KEY',
+    displayName: 'MiniMax Coding Plan',
+    api: 'anthropic-messages',
+    gateway: 'minimax',
+    defaultRoot: 'https://api.minimax.io/anthropic',
+    baseFor: (root) => root,
+    managedBaseUrl: () => undefined,
+    compat: undefined,
+    defaultLevels: ['low', 'medium', 'high'],
+    isModel: (id) => /^minimax-m/i.test(id) && !MINIMAX_NON_CHAT.test(id),
+    isListedNonChat: (id) => MINIMAX_NON_CHAT.test(id),
+    probeKind: 'codex',
+    entry: buildCodexEntry,
+    repairReasons: catalogRepairReasons,
+  },
+}
+
+/** Image / video / audio / embedding models that share the Qwen route but cannot chat. */
+export const QWEN_NON_CHAT = /image|video|wan\d|tts|asr|realtime|audio|embed|rerank/i
+/** Z.ai non-chat families (image/video/embedding). */
+export const ZAI_NON_CHAT = /cogview|cogvideo|embedding|charGLM|emo/i
+/** MiniMax non-chat families. */
+export const MINIMAX_NON_CHAT = /speech|voice|video|image|embedding|abab.*-chat-?audio/i
+/** Router/meta entries returned by the Qwen list that are not selectable chat models. */
+export const CATALOG_ROUTER_IDS: ReadonlySet<string> = new Set(['auto', 'decision-model', 'happywan'])
+
+/**
+ * Built-in catalog routes are authored by DSH/pi-ai and by the user's own tuning. We never invent
+ * protocol/compat repairs for them — the only thing we manage is the `models` list.
+ */
+export function catalogRepairReasons(): string[] {
+  return []
 }
 
 function stripCatalogOnlyModelFields(model: StoredModelLike): StoredModelLike {
@@ -523,8 +597,18 @@ export function buildProviderProfile(
   models: readonly StoredModelLike[],
 ): StoredProviderProfile {
   const kept: StoredProviderProfile = existing !== null && typeof existing === 'object' ? { ...existing } : {}
-  delete kept.modelOverrides
   const cleanModels = models.map(stripCatalogOnlyModelFields)
+
+  // Built-in catalog provider authenticated with a plain API key (`qwen-token-plan`, `zai`,
+  // `minimax`). DSH/pi-ai owns the endpoint and protocol, and the user may have hand-tuned
+  // `reasoningEfforts` / `compat` / `modelOverrides`. We touch **only** `models` and leave every
+  // other byte of the profile exactly as it was — including `apiKeyEnv`, `api`, `baseURL`,
+  // `reasoning`, `compat`, `headers` and `modelOverrides`.
+  if (family.authKind === 'catalog-key') {
+    return { ...kept, models: cleanModels }
+  }
+
+  delete kept.modelOverrides
 
   // Built-in `llm-pi-ai` OAuth catalog provider (`xai`): omit `apiKeyEnv`, `api`, and `baseURL`
   // so `dsh-llm-pi-ai` injects the refreshed `llm-pi-ai/xai` OAuth bearer token natively.

@@ -1,0 +1,151 @@
+/**
+ * Live model discovery for built-in `llm-pi-ai` catalog providers that use a plain API key
+ * (`qwen-token-plan`, `zai`, `minimax`).
+ *
+ * Why this exists: DSH's own `discoverModels` answers a **built-in** route from the catalog bundled
+ * with the installed pi-ai package, never from the provider endpoint. That bundled catalog lags the
+ * provider, so newly released models (`qwen4-max`, `MiniMax-M4`, `glm-5.4`) never appear. All three
+ * endpoints do expose a live list (verified 2026-12-09), so we query them directly with the key DSH
+ * already holds — the same approach we use for the StarAPI / RC relays.
+ *
+ * Safety: discovery yields **IDs only**. We never invent context/output/reasoning metadata, and we
+ * never rewrite a model object the user already tuned. New IDs are appended as bare `{ id }` so
+ * pi-ai keeps resolving their native metadata from its own catalog.
+ */
+import { StarapiError } from './errors.js'
+import type { FamilyDefinition, StoredModelLike, StoredProviderProfile } from './families.js'
+
+export const CATALOG_LIST_TIMEOUT_MS = 25_000
+
+/** Where each built-in provider exposes its live model list. */
+export function catalogModelsUrl(family: FamilyDefinition, root: string): string {
+  const base = root.replace(/\/+$/, '')
+  // MiniMax's built-in route is the Anthropic-compatible surface: /anthropic + /v1/models.
+  if (family.id === 'minimax') return `${base}/v1/models`
+  // Qwen compatible-mode and Z.ai paas v4 are OpenAI-shaped: /models directly under the base.
+  return `${base}/models`
+}
+
+/** Auth headers matching the provider's wire protocol. */
+export function catalogAuthHeaders(family: FamilyDefinition, key: string): Record<string, string> {
+  if (family.api === 'anthropic-messages') {
+    return { 'x-api-key': key, 'anthropic-version': '2023-06-01', accept: 'application/json' }
+  }
+  return { authorization: `Bearer ${key}`, accept: 'application/json' }
+}
+
+export interface CatalogScanResult {
+  /** Chat-capable IDs the endpoint currently advertises, in endpoint order. */
+  ids: string[]
+  /** IDs filtered out as non-chat (image/video/audio/embedding) or router/meta entries. */
+  skipped: string[]
+}
+
+/** Extract IDs from either the OpenAI `{data:[…]}` or a bare array / `{models:[…]}` shape. */
+export function parseCatalogModelIds(payload: unknown): string[] {
+  const root = payload !== null && typeof payload === 'object' ? (payload as Record<string, unknown>) : undefined
+  const rows = Array.isArray(payload)
+    ? payload
+    : Array.isArray(root?.data)
+      ? (root!.data as unknown[])
+      : Array.isArray(root?.models)
+        ? (root!.models as unknown[])
+        : []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const row of rows) {
+    const id =
+      typeof row === 'string'
+        ? row
+        : row !== null && typeof row === 'object'
+          ? String((row as Record<string, unknown>).id ?? (row as Record<string, unknown>).model_id ?? '')
+          : ''
+    const trimmed = id.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+
+export async function scanCatalogModels(
+  family: FamilyDefinition,
+  root: string,
+  key: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CatalogScanResult> {
+  const url = catalogModelsUrl(family, root)
+  let response: Response
+  try {
+    response = await fetchImpl(url, {
+      headers: catalogAuthHeaders(family, key),
+      signal: AbortSignal.timeout(CATALOG_LIST_TIMEOUT_MS),
+    })
+  } catch (error) {
+    throw new StarapiError('NETWORK', error instanceof Error ? error.message : String(error))
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new StarapiError('KEY_INVALID', `${family.displayName} rejected the stored key (HTTP ${response.status})`)
+  }
+  if (!response.ok) {
+    throw new StarapiError('UPSTREAM', `${family.displayName} model list HTTP ${response.status}`)
+  }
+  let payload: unknown
+  try {
+    payload = await response.json()
+  } catch {
+    throw new StarapiError('UPSTREAM', `${family.displayName} model list was not JSON`)
+  }
+  const all = parseCatalogModelIds(payload)
+  const ids: string[] = []
+  const skipped: string[] = []
+  for (const id of all) {
+    if (family.isModel(id)) ids.push(id)
+    else skipped.push(id)
+  }
+  if (ids.length === 0) {
+    throw new StarapiError('NO_MODELS', `${family.displayName} returned no usable chat models`)
+  }
+  return { ids, skipped }
+}
+
+export interface CatalogMergePlan {
+  /** IDs that would be appended (bare `{ id }`, no guessed metadata). */
+  added: string[]
+  /** The full list to write: every existing object verbatim, then the new bare IDs. */
+  value: StoredModelLike[]
+  /** Set when the profile is unsafe to touch; nothing is written in that case. */
+  refusal?: 'model-overrides' | 'models-not-array'
+}
+
+/**
+ * Append-only merge.
+ *
+ * DSH treats a non-empty `models` list as a whole-catalog replacement, so the existing entries must
+ * be carried over **verbatim** — they may hold hand-tuned `reasoningEfforts`, `compat`,
+ * `contextWindow` or `maxTokens` that a scan must never overwrite.
+ */
+export function planCatalogModels(
+  profile: StoredProviderProfile | undefined,
+  scannedIds: readonly string[],
+): CatalogMergePlan {
+  const raw = profile?.models
+  if (raw !== undefined && !Array.isArray(raw)) {
+    return { added: [], value: [], refusal: 'models-not-array' }
+  }
+  const existing: StoredModelLike[] = Array.isArray(raw) ? raw : []
+  if (profile?.modelOverrides && Object.keys(profile.modelOverrides).length > 0) {
+    return { added: [], value: existing, refusal: 'model-overrides' }
+  }
+  const configured = new Set(
+    existing.map((m) => (typeof m?.id === 'string' ? m.id : '')).filter((id) => id.length > 0),
+  )
+  const added: string[] = []
+  for (const id of scannedIds) {
+    if (configured.has(id)) continue
+    configured.add(id)
+    added.push(id)
+  }
+  // Existing objects are passed through by reference so their bytes cannot change.
+  return { added, value: [...existing, ...added.map((id) => ({ id }))] }
+}

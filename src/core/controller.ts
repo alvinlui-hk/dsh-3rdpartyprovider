@@ -35,6 +35,7 @@ import type { CatalogStore } from './catalog-store.js'
 import { normalizeKey, redact, StarapiError } from './errors.js'
 import { FAMILIES, rootFor } from './families.js'
 import type { BuiltModelEntry, FamilyDefinition, StoredModelLike } from './families.js'
+import { planCatalogModels, scanCatalogModels } from './catalog-providers.js'
 import {
   deleteGrokCredential,
   fetchGrokCatalog,
@@ -120,6 +121,9 @@ export class ThirdPartyController {
     'rc-claude': idleJob(),
     'rc-codex': idleJob(),
     'grok-xai': idleJob(),
+    'qwen-plan': idleJob(),
+    zai: idleJob(),
+    minimax: idleJob(),
   }
   private _grokAttempt: GrokAttemptState | undefined
   private readonly _usageCache = new Map<GatewayId, UsageCacheEntry>()
@@ -366,12 +370,97 @@ export class ThirdPartyController {
       void this.runGrokConnectJob(family)
       return this.getGroupState(group)
     }
+    if (family.authKind === 'catalog-key') {
+      this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
+      this._catalog.clearReport(group)
+      this.invalidateUsageCache(family.gateway)
+      void this.runCatalogConnectJob(family)
+      return this.getGroupState(group)
+    }
     const typedKey = rawKey === undefined || rawKey === null || rawKey === '' ? undefined : normalizeKey(rawKey)
     this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
     this._catalog.clearReport(group)
     this.invalidateUsageCache(family.gateway)
     void this.runConnectJob(family, typedKey)
     return this.getGroupState(group)
+  }
+
+  /**
+   * Built-in catalog provider (`qwen-token-plan` / `zai` / `minimax`): scan the live endpoint and
+   * **append** only the IDs the route does not already declare. Existing model objects — which may
+   * carry the user's hand-tuned `reasoningEfforts` / `compat` — are never rewritten.
+   */
+  private async runCatalogConnectJob(family: FamilyDefinition): Promise<void> {
+    const update = (patch: Partial<GroupJobView>): void => {
+      this._jobs[family.id] = { ...this._jobs[family.id], ...patch }
+    }
+    let keyForRedaction: string | undefined
+    try {
+      this._backend.assertAvailable()
+      update({ phase: 'key' })
+      const key = await this.storedKey(family)
+      if (!key) {
+        throw new StarapiError('NO_KEY', `no ${family.keyRef} is stored; add the provider key in DSH first`)
+      }
+      keyForRedaction = key
+
+      update({ phase: 'models', done: 0, total: 0 })
+      const root = this.resolveRoot(family)
+      const { ids, skipped } = await scanCatalogModels(family, root, key, this._fetchImpl)
+      update({ done: ids.length, total: ids.length })
+
+      const liveProfile = this._backend.readProfile(family)
+      const plan = planCatalogModels(liveProfile, ids)
+      if (plan.refusal) {
+        throw new StarapiError(
+          'CATALOG_UNSAFE',
+          plan.refusal === 'model-overrides'
+            ? 'this route has modelOverrides; review them in DSH before scanning'
+            : 'this route has a non-array models value; nothing was changed',
+        )
+      }
+
+      update({ phase: 'saving' })
+      const report: ConnectReportView = {
+        at: Date.now(),
+        models: ids.map((id) => ({ id, verified: true, maxTokens: 0 })),
+        dropped: [],
+        skipped,
+        upstreamDown: false,
+      }
+
+      // Keep the catalog in sync for hiddenModels bookkeeping, but write the append-only plan.
+      const catalogModels = plan.value as BuiltModelEntry[]
+      this._catalog.setConnected(family.id, catalogModels, report, liveProfile)
+
+      if (plan.added.length > 0) {
+        const hidden = this.hiddenSet()
+        const visible = plan.value.filter(
+          (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
+        )
+        await this._backend.writeModels(family, root, visible, liveProfile)
+      }
+
+      this.invalidateUsageCache(family.gateway)
+      update({
+        running: false,
+        phase: 'done',
+        error: null,
+        detail: plan.added.length > 0 ? `added: ${plan.added.join(', ')}` : 'already up to date',
+        finishedAt: Date.now(),
+      })
+    } catch (error) {
+      const secrets = keyForRedaction ? [keyForRedaction] : []
+      const detail = error instanceof StarapiError ? redact(error.detail, secrets) : redact(error, secrets)
+      this._ctx.logger?.warn?.(`starapi: ${family.id} catalog scan failed: ${detail}`)
+      update({
+        running: false,
+        phase: 'failed',
+        error: error instanceof StarapiError ? error.code : 'FAILED',
+        detail,
+        finishedAt: Date.now(),
+      })
+    }
   }
 
   private async runGrokConnectJob(family: FamilyDefinition): Promise<void> {
@@ -519,6 +608,14 @@ export class ThirdPartyController {
     if (this._jobs[group].running) {
       throw new StarapiError('BUSY', 'a connect run is in progress')
     }
+    if (family.authKind === 'catalog-key') {
+      // This provider belongs to DSH's own Models settings, not to us. Deleting it here would take
+      // the user's apiKeyEnv and tuned model list with it.
+      throw new StarapiError(
+        'CATALOG_PROTECTED',
+        `${family.displayName} is a built-in DSH provider; remove it in DSH Models settings instead`,
+      )
+    }
     await this._backend.removeProfile(family)
     this._catalog.remove(group)
     if (forgetKey) {
@@ -585,6 +682,12 @@ export class ThirdPartyController {
 
         // Per-group isolation: one failing route must not block the other three.
         try {
+          if (visible.length === 0 && family.authKind === 'catalog-key') {
+            // Removing the route would delete a provider the user configured in DSH itself
+            // (its apiKeyEnv and hand-tuned models). Refuse instead of destroying it.
+            this.recordSync(id, trigger, 'skipped:catalog-protected', counts)
+            continue
+          }
           if (visible.length === 0) {
             if (liveProfile !== undefined) {
               await this._backend.removeProfile(family)

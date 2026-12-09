@@ -1,0 +1,294 @@
+/**
+ * v2.3.0 — built-in catalog providers (`qwen-token-plan`, `zai`, `minimax`).
+ *
+ * The point of these tests is the safety contract: a live scan may only APPEND missing IDs.
+ * Anything the user tuned by hand (reasoningEfforts, compat, contextWindow, maxTokens,
+ * modelOverrides, apiKeyEnv) must survive byte-for-byte.
+ *
+ * Endpoint shapes below are the real ones observed against the vendors on 2026-12-09.
+ */
+import { describe, expect, it } from 'vitest'
+import {
+  catalogAuthHeaders,
+  catalogModelsUrl,
+  parseCatalogModelIds,
+  planCatalogModels,
+  scanCatalogModels,
+} from '../src/core/catalog-providers.js'
+import { buildProviderProfile, FAMILIES } from '../src/core/families.js'
+import type { StoredProviderProfile } from '../src/core/families.js'
+import { createController } from '../src/index.js'
+import type { HostContextLike } from '../src/core/backend.js'
+import { GROUP_META } from '../src/shared/rpc-contract.js'
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+/** Real Qwen list (24 entries) — chat models plus image/video/audio/router noise. */
+const QWEN_LIVE = {
+  data: [
+    'qwen3.7-max', 'qwen3.7-plus', 'qwen3.6-flash', 'glm-5.2', 'deepseek-v4-pro',
+    'wan2.7-image', 'wan2.7-image-pro', 'qwen-audio-3.0-tts-plus', 'deepseek-v4-flash-0731',
+    'qwen3.8-max', 'qwen-audio-3.0-realtime-plus', 'deepseek-v4-pro-0813', 'qwen3.8-flash',
+    'deepseek-v4.1-flash', 'glm-5.3', 'auto', 'wan3.0-video', 'deepseek-v4.1-flash-1017',
+    'qwen-image-3.0-pro', 'qwen-audio-3.0-asr-flash', 'qwen4-max', 'decision-model',
+    'glm-5.4', 'happywan',
+  ].map((id) => ({ id })),
+}
+const ZAI_LIVE = {
+  data: ['glm-4.5', 'glm-4.5-air', 'glm-4.6', 'glm-4.7', 'glm-5', 'glm-5-turbo', 'glm-5.1',
+    'glm-5.2', 'glm-5.3', 'glm-5.3-flash', 'glm-5.3-flashx', 'glm-5.3-flashx-legal', 'glm-5.4'].map((id) => ({ id })),
+}
+const MINIMAX_LIVE = {
+  data: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed',
+    'MiniMax-M2.5', 'MiniMax-M2.5-highspeed', 'MiniMax-M2.1', 'MiniMax-M2.1-highspeed', 'MiniMax-M2'].map((id) => ({ id })),
+}
+
+/** The user's real, hand-tuned qwen4-max entry. */
+const TUNED_QWEN4: StoredProviderProfile['models'] = [
+  {
+    id: 'qwen4-max',
+    name: 'Qwen4-Max',
+    contextWindow: 1_000_000,
+    maxTokens: 131_072,
+    input: ['text', 'image'],
+    reasoningEfforts: { minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'xhigh', max: 'xhigh' },
+    compat: {
+      supportsStrictMode: true,
+      thinkingFormat: 'qwen',
+      supportsDeveloperRole: false,
+      supportsStore: false,
+      supportsReasoningEffort: true,
+    },
+  },
+]
+
+describe('catalog endpoint wiring', () => {
+  it('builds the correct live list URL and auth headers per provider', () => {
+    const qwen = FAMILIES['qwen-plan']
+    const zai = FAMILIES.zai
+    const mm = FAMILIES.minimax
+
+    expect(catalogModelsUrl(qwen, qwen.defaultRoot)).toBe(
+      'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/models',
+    )
+    expect(catalogModelsUrl(zai, zai.defaultRoot)).toBe('https://api.z.ai/api/coding/paas/v4/models')
+    // MiniMax's built-in route is the Anthropic surface.
+    expect(catalogModelsUrl(mm, mm.defaultRoot)).toBe('https://api.minimax.io/anthropic/v1/models')
+
+    expect(catalogAuthHeaders(qwen, 'K').authorization).toBe('Bearer K')
+    expect(catalogAuthHeaders(zai, 'K').authorization).toBe('Bearer K')
+    const mmHeaders = catalogAuthHeaders(mm, 'K')
+    expect(mmHeaders['x-api-key']).toBe('K')
+    expect(mmHeaders['anthropic-version']).toBe('2023-06-01')
+    expect(mmHeaders.authorization).toBeUndefined()
+  })
+
+  it('parses openai data[], models[] and bare-array shapes', () => {
+    expect(parseCatalogModelIds({ data: [{ id: 'a' }, { id: 'b' }] })).toEqual(['a', 'b'])
+    expect(parseCatalogModelIds({ models: [{ model_id: 'c' }] })).toEqual(['c'])
+    expect(parseCatalogModelIds(['d', 'd', ' e '])).toEqual(['d', 'e'])
+    expect(parseCatalogModelIds(null)).toEqual([])
+    expect(parseCatalogModelIds({ nope: 1 })).toEqual([])
+  })
+})
+
+describe('live scan filters non-chat models', () => {
+  it('surfaces qwen4-max and drops image/video/audio/router entries', async () => {
+    const fetchImpl = (async () => jsonResponse(QWEN_LIVE)) as unknown as typeof fetch
+    const { ids, skipped } = await scanCatalogModels(FAMILIES['qwen-plan'], FAMILIES['qwen-plan'].defaultRoot, 'K', fetchImpl)
+    expect(ids).toContain('qwen4-max')
+    expect(ids).toContain('glm-5.4')
+    expect(ids).toContain('deepseek-v4.1-flash-1017')
+    for (const noise of ['wan2.7-image', 'wan3.0-video', 'qwen-audio-3.0-tts-plus', 'qwen-image-3.0-pro', 'auto', 'decision-model', 'happywan']) {
+      expect(ids).not.toContain(noise)
+      expect(skipped).toContain(noise)
+    }
+  })
+
+  it('surfaces MiniMax-M4 and glm-5.4', async () => {
+    const mm = await scanCatalogModels(FAMILIES.minimax, FAMILIES.minimax.defaultRoot, 'K',
+      (async () => jsonResponse(MINIMAX_LIVE)) as unknown as typeof fetch)
+    expect(mm.ids[0]).toBe('MiniMax-M4')
+    expect(mm.ids).toContain('MiniMax-M3.1-Flash')
+
+    const zai = await scanCatalogModels(FAMILIES.zai, FAMILIES.zai.defaultRoot, 'K',
+      (async () => jsonResponse(ZAI_LIVE)) as unknown as typeof fetch)
+    expect(zai.ids).toContain('glm-5.4')
+    expect(zai.ids).toHaveLength(13)
+  })
+
+  it('maps 401/403 to KEY_INVALID and other failures to UPSTREAM', async () => {
+    const f = FAMILIES.zai
+    await expect(scanCatalogModels(f, f.defaultRoot, 'K', (async () => jsonResponse({}, 401)) as unknown as typeof fetch))
+      .rejects.toThrow(/KEY_INVALID/)
+    await expect(scanCatalogModels(f, f.defaultRoot, 'K', (async () => jsonResponse({}, 500)) as unknown as typeof fetch))
+      .rejects.toThrow(/UPSTREAM/)
+  })
+})
+
+describe('append-only merge protects hand-tuned settings', () => {
+  it('keeps the tuned qwen4-max object identical and appends only missing IDs as bare {id}', () => {
+    const profile: StoredProviderProfile = { apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY', models: TUNED_QWEN4 }
+    const before = JSON.stringify(profile.models)
+    const plan = planCatalogModels(profile, ['qwen4-max', 'qwen3.8-max', 'glm-5.4'])
+
+    expect(plan.added).toEqual(['qwen3.8-max', 'glm-5.4'])
+    // Existing entry is carried through by reference — untouched.
+    expect(plan.value[0]).toBe(TUNED_QWEN4![0])
+    expect(JSON.stringify(plan.value.slice(0, 1))).toBe(before)
+    // New entries carry NO guessed metadata.
+    expect(plan.value.slice(1)).toEqual([{ id: 'qwen3.8-max' }, { id: 'glm-5.4' }])
+  })
+
+  it('is a no-op when everything is already configured', () => {
+    const plan = planCatalogModels({ models: TUNED_QWEN4 }, ['qwen4-max'])
+    expect(plan.added).toEqual([])
+    expect(plan.value).toEqual(TUNED_QWEN4)
+  })
+
+  it('refuses to touch a route with modelOverrides or a non-array models value', () => {
+    expect(planCatalogModels({ models: TUNED_QWEN4, modelOverrides: { 'qwen4-max': {} } }, ['glm-5.4']).refusal)
+      .toBe('model-overrides')
+    expect(planCatalogModels({ models: 'bogus' as never }, ['glm-5.4']).refusal).toBe('models-not-array')
+  })
+
+  it('starts from bare IDs when the route inherits the bundled catalog', () => {
+    const plan = planCatalogModels({ apiKeyEnv: 'ZAI_API_KEY' }, ['glm-5.4'])
+    expect(plan.value).toEqual([{ id: 'glm-5.4' }])
+  })
+})
+
+describe('buildProviderProfile for catalog-key touches only models', () => {
+  it('preserves apiKeyEnv, api, baseURL, reasoning, compat, headers and modelOverrides verbatim', () => {
+    const existing: StoredProviderProfile = {
+      apiKeyEnv: 'QWEN_TOKEN_PLAN_API_KEY',
+      api: 'openai-completions',
+      baseURL: 'https://custom.example/v1',
+      reasoning: 'medium',
+      compat: { thinkingFormat: 'qwen', supportsStore: false },
+      headers: { 'X-Keep': 'yes' },
+      modelOverrides: { 'qwen4-max': { maxTokens: 1 } },
+      models: TUNED_QWEN4,
+    }
+    const built = buildProviderProfile(FAMILIES['qwen-plan'], existing, 'ignored', [{ id: 'glm-5.4' }])
+    expect(built.apiKeyEnv).toBe('QWEN_TOKEN_PLAN_API_KEY')
+    expect(built.api).toBe('openai-completions')
+    expect(built.baseURL).toBe('https://custom.example/v1')
+    expect(built.reasoning).toBe('medium')
+    expect(built.compat).toEqual(existing.compat)
+    expect(built.headers).toEqual(existing.headers)
+    expect(built.modelOverrides).toEqual(existing.modelOverrides)
+    expect(built.models).toEqual([{ id: 'glm-5.4' }])
+    // Nothing else was injected.
+    expect(Object.keys(built).sort()).toEqual([...Object.keys(existing)].sort())
+  })
+
+  it('never writes api/baseURL for a catalog provider that had none', () => {
+    const built = buildProviderProfile(FAMILIES.zai, { apiKeyEnv: 'ZAI_API_KEY' }, 'ignored', [{ id: 'glm-5.4' }])
+    expect(built.api).toBeUndefined()
+    expect(built.baseURL).toBeUndefined()
+    expect(built.apiKeyEnv).toBe('ZAI_API_KEY')
+  })
+})
+
+function harness(initial: Record<string, StoredProviderProfile>, live: unknown, keys: Record<string, string> = {}) {
+  let entry = { options: { id: 'llm-pi-ai', config: { providers: structuredClone(initial) } } }
+  const writes: string[] = []
+  const ctx = {
+    logger: { info: () => {}, warn: () => {} },
+    credentials: {
+      describe: async (ref: string) => ({ configured: Object.hasOwn(keys, ref) }),
+      resolve: async (ref: string) => (keys[ref] ? { value: keys[ref] } : undefined),
+      set: async () => {},
+      unset: async () => {},
+    },
+    get(name: string) {
+      if (name !== 'configEditor') return undefined
+      return {
+        entries: () => [entry],
+        edit: async (_t: unknown, change: (cur: Record<string, unknown>) => Record<string, unknown>) => {
+          writes.push('edit')
+          entry = { options: { id: 'llm-pi-ai', config: change(structuredClone(entry.options.config)) as typeof entry.options.config } }
+        },
+      }
+    },
+  } as unknown as HostContextLike
+  const fetchImpl = (async () => jsonResponse(live)) as unknown as typeof fetch
+  const controller = createController(ctx, {}, { cacheDir: null, fetchImpl })
+  return { controller, writes, providers: () => entry.options.config.providers }
+}
+
+async function settle(controller: ReturnType<typeof createController>, group: Parameters<typeof controller.getGroupState>[0]) {
+  for (let i = 0; i < 200; i++) {
+    const s = await controller.getGroupState(group)
+    if (!s.job.running) return s
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  throw new Error('job did not settle')
+}
+
+describe('controller catalog scan', () => {
+  it('appends MiniMax-M4 without disturbing the existing tuned rows', async () => {
+    const tuned = {
+      apiKeyEnv: 'MINIMAX_API_KEY',
+      models: [
+        { id: 'MiniMax-M3', name: 'MiniMax-M3', contextWindow: 1_000_000, maxTokens: 512_000, input: ['text', 'image'] },
+      ],
+    }
+    const h = harness({ minimax: tuned }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
+    const before = JSON.stringify(h.providers().minimax!.models)
+
+    await h.controller.startConnect('minimax')
+    const state = await settle(h.controller, 'minimax')
+
+    expect(state.job.phase).toBe('done')
+    const after = h.providers().minimax!
+    expect(JSON.stringify(after.models![0])).toBe(JSON.stringify(tuned.models[0]))
+    expect(after.models!.slice(0, 1)).toEqual(tuned.models)
+    expect(after.models!.map((m) => m.id)).toContain('MiniMax-M4')
+    expect(after.models!.find((m) => m.id === 'MiniMax-M4')).toEqual({ id: 'MiniMax-M4' })
+    expect(after.apiKeyEnv).toBe('MINIMAX_API_KEY')
+    expect(JSON.stringify(tuned.models)).toBe(before)
+    await h.controller.disposeAsync()
+  })
+
+  it('does not write at all when the route already lists every scanned model', async () => {
+    const h = harness({ zai: { apiKeyEnv: 'ZAI_API_KEY', models: ZAI_LIVE.data.map((m) => ({ id: m.id })) } },
+      ZAI_LIVE, { ZAI_API_KEY: 'K' })
+    await h.controller.startConnect('zai')
+    const state = await settle(h.controller, 'zai')
+    expect(state.job.phase).toBe('done')
+    expect(state.job.detail).toBe('already up to date')
+    expect(h.writes).toEqual([])
+    await h.controller.disposeAsync()
+  })
+
+  it('fails cleanly when no key is stored', async () => {
+    const h = harness({ zai: { models: [] } }, ZAI_LIVE, {})
+    await h.controller.startConnect('zai')
+    const state = await settle(h.controller, 'zai')
+    expect(state.job.phase).toBe('failed')
+    expect(state.job.error).toBe('NO_KEY')
+    expect(h.writes).toEqual([])
+    await h.controller.disposeAsync()
+  })
+
+  it('refuses removal and refuses to hide every model of a built-in provider', async () => {
+    const h = harness({ zai: { apiKeyEnv: 'ZAI_API_KEY', models: [{ id: 'glm-5.4' }] } }, ZAI_LIVE, { ZAI_API_KEY: 'K' })
+    await expect(h.controller.removeGroup('zai', true)).rejects.toThrow(/CATALOG_PROTECTED/)
+    expect(h.providers().zai).toBeDefined()
+    await h.controller.disposeAsync()
+  })
+
+  it('exposes the three groups in getAllStates with their provider ids', async () => {
+    const h = harness({}, ZAI_LIVE, {})
+    const all = await h.controller.getAllStates()
+    expect(all.groups['qwen-plan'].providerId).toBe('qwen-token-plan')
+    expect(all.groups.zai.providerId).toBe('zai')
+    expect(all.groups.minimax.providerId).toBe('minimax')
+    expect(GROUP_META['qwen-plan'].authKind).toBe('catalog-key')
+    await h.controller.disposeAsync()
+  })
+})
