@@ -5,6 +5,9 @@
  * what is NEW in the merge: the credential resolution order, the cache, the login state machine,
  * and the security properties of the loopback debugger flow.
  */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PlanController } from '../src/core/plan-controller.js'
 import type { HostContextLike, HostCredentialGrantRecord } from '../src/core/backend.js'
@@ -288,17 +291,24 @@ describe('Qwen sign-in hardening', () => {
 
     const sub = subprocess
     const ctrl = new AbortController()
-    // The debugger never comes up; the test cancels before waitForDebugger's 20s deadline.
-    const pending = openQwenLogin({
-      subprocess: sub,
-      signal: ctrl.signal,
-      fetchImpl: (async () => { throw new Error('not listening') }) as unknown as typeof fetch,
-      browserPath: '/fake/browser',
-      profileDir: `${process.env.TEMP ?? '/tmp'}\\dsh-plan-login-test`,
-    })
-    await new Promise((r) => setTimeout(r, 50))
-    ctrl.abort()
-    await expect(pending).rejects.toThrow()
+    // A real per-platform temp dir: a hardcoded '\\' separator produced '/tmp\...' on Linux and
+    // failed mkdir with EACCES in CI.
+    const profileDir = mkdtempSync(join(tmpdir(), 'dsh-plan-login-'))
+    try {
+      // The debugger never comes up; the test cancels before waitForDebugger's 20s deadline.
+      const pending = openQwenLogin({
+        subprocess: sub,
+        signal: ctrl.signal,
+        fetchImpl: (async () => { throw new Error('not listening') }) as unknown as typeof fetch,
+        browserPath: '/fake/browser',
+        profileDir,
+      })
+      await new Promise((r) => setTimeout(r, 50))
+      ctrl.abort()
+      await expect(pending).rejects.toThrow()
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true })
+    }
 
     expect(spawns).toHaveLength(1)
     const argv = spawns[0]!.argv as string[]
