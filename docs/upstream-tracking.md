@@ -1,0 +1,97 @@
+# Upstream tracking
+
+3rdPartyProvider merges code from two upstream plugins. This file records the **exact baseline
+each merge was taken from**, so a periodic check can tell "already reviewed" apart from "new".
+
+Update this file whenever an upstream change is merged **or** explicitly reviewed and declined.
+
+## Merged sources
+
+| Upstream | Our integration | Baseline commit | Baseline version | Merged in |
+|---|---|---|---|---|
+| [`AlaIchhe/dsh-antigravity-acp`](https://github.com/AlaIchhe/dsh-antigravity-acp) | `src/antigravity/**`, `src/shared/agy-*.ts`, Antigravity tab | `a0fef23` | 1.3.13 | 2.2.0 |
+| [`TuDouPn/dsh-grok-xai`](https://github.com/TuDouPn/dsh-grok-xai) | `src/core/grok.ts`, Grok card / pill | `33a5cc2` | 1.3.0 | 2.1.0 |
+
+Secondary (not merged directly, watch only if the fork stalls):
+[`KouzakiUmi/dsh-antigravity-acp`](https://github.com/KouzakiUmi/dsh-antigravity-acp) — original
+upstream of the AlaIchhe fork.
+
+## Where upstream code lives in this repo
+
+Antigravity is a near-verbatim port under `src/antigravity/`, so upstream diffs map almost 1:1:
+
+| Upstream path | Our path |
+|---|---|
+| `src/accounts/**`, `src/bridge/**`, `src/protocol/**`, `src/runtime/**`, `src/session/**` | `src/antigravity/<same>` |
+| `src/shared/model-groups.ts` | `src/shared/agy-model-groups.ts` |
+| `src/shared/rpc-contract.ts` | `src/shared/agy-rpc.ts` (DTOs/codecs only; invocations live in `src/shared/rpc-contract.ts` as `agy*`) |
+| `src/index.ts` | `src/antigravity/host.ts` |
+| `src/client/**` | `src/client/settings/AntigravityTab.tsx`, `src/client/agy-quota-shared.tsx`, plus hooks in `ModelsTab` / `AdvancedTab` / `SettingsCard` / `usage-pill` |
+| `src/storage/atomic-json.ts` | merged into `src/storage/atomic-json.ts` |
+
+Grok was **rewritten**, not copied: upstream `index.js` / `logic.js` logic maps to
+`src/core/grok.ts` (parsers, token refresh, efforts) and `src/core/controller.ts` (OAuth attempt
+state). Compare behaviour, not file layout.
+
+## Local deviations that must survive any merge
+
+Do not blindly overwrite these — they are deliberate fixes on our side:
+
+1. **Cordis service access**: never read `ctx.llm` / `ctx.subprocess` / `ctx.authorization` as
+   properties. Use `get()`; bind via `ctx.inject(['llm','subprocess'], …)`. Upstream declares
+   module-level `inject`, we do not (Antigravity must stay optional).
+2. **`DUPLICATE_ADAPTER` guard** in `src/antigravity/host.ts` — upstream has no equivalent.
+3. **`hiddenModels` prefix**: ours is `antigravity-acp/<id>` inside the shared starapi list;
+   upstream uses bare ids. `extractAgyHiddenModelIds()` bridges them.
+4. **Target-platform PATH delimiter** in `src/antigravity/runtime/process-env.ts`.
+5. **Single inject scope** guard (`_mountRequested`).
+6. **`LlmRequestPurposeMap` augmentation** in `src/antigravity/session/adapter.ts` for
+   `session-title` / `compaction` (needed by our stricter TS config).
+7. **`agyLlmError()`** wrapper (`runtime/abort.ts`) instead of `new LlmError(msg, customCode)`,
+   because our `@deepseek-ai/dsh-llm` types restrict codes to `BuiltinLlmFailureCode`.
+8. **Grok**: `resolveAuthorizationService` is `get()`-only; OAuth token refresh stays inside
+   `credentials.modifyRecord`.
+
+## Pending review
+
+Recorded 2026-12-09 by the first upstream check. **Not yet merged.**
+
+### Antigravity `a0fef23` → `c439650` (v1.3.14)
+
+One commit: "托管最小 CustomAgent 裁剪、PreToolUse force_ask 双重锁死修复 #13、adapter 薄外观拆分与 #15 收尾".
+
+| File | Change | Why it matters |
+|---|---|---|
+| `src/session/permission.ts` | +114/−1 | **Security**: PreToolUse `force_ask` double-lock fix (#13). Highest priority. |
+| `src/session/adapter.ts` | +173/−749 | Thin-facade split; behaviour moved into new modules. |
+| `src/session/session-lifecycle.ts` | new, 504 | Extracted lifecycle. |
+| `src/session/turn-registry.ts` | new, 210 | Extracted turn registry. |
+| `src/runtime/custom-agent.ts` | new, 113 | Managed minimal CustomAgent trimming. |
+| `src/runtime/acp-runtime.ts` | +19/−1 | Launch behaviour. |
+| `src/runtime/binary.ts` | +17/−1 | CLI arg construction. |
+| `src/session/catalog-store.ts` | +11/−1 | Catalog (#15 follow-up). |
+| `src/session/transcript.ts` | +10/−2 | Prompt serialization. |
+| `src/session/turn-runner.ts` | +24/−1 | Turn handling. |
+| `tests/*` | updated | Port alongside; keep our host-platform-aware edits. |
+
+### Grok `33a5cc2` → `97b8b86`
+
+| Commit | Why it matters |
+|---|---|
+| `5bef5a8` "fix: keep reasoning efforts and lock token refresh" | **Directly overlaps `src/core/grok.ts`** — check whether our port already has both behaviours or inherited the bug. |
+| `97b8b86` docs-only | Ignore. |
+
+Upstream also extracted `logic.js` (+248) and `logic.test.js` (+164); useful as a reference for
+porting the fix and its regression cases into our TypeScript tests.
+
+## How the periodic check works
+
+A scheduled task compares each upstream HEAD against the baseline commit above, using:
+
+```
+gh api repos/<owner>/<repo>/compare/<baseline>...<head>
+```
+
+It reports only **code** changes (ignoring docs-only commits), maps them to our paths, and flags
+which of the "local deviations" a change would collide with. It must not merge anything without
+explicit approval, and it updates this file only after a merge/review decision is made.
