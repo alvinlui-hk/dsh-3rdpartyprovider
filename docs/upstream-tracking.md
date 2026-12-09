@@ -12,6 +12,18 @@ Update this file whenever an upstream change is merged **or** explicitly reviewe
 | [`AlaIchhe/dsh-antigravity-acp`](https://github.com/AlaIchhe/dsh-antigravity-acp) | `src/antigravity/**`, `src/shared/agy-*.ts`, Antigravity tab | `a0fef23` | 1.3.13 | 2.2.0 |
 | [`TuDouPn/dsh-grok-xai`](https://github.com/TuDouPn/dsh-grok-xai) | `src/core/grok.ts`, Grok card / pill | `33a5cc2` | 1.3.0 | 2.1.0 |
 
+> **Baselines stay pinned even after a partial merge.** 2.2.1 took *selected fixes* from newer
+> upstream commits, not the whole commit. Advancing the baseline to upstream HEAD would make the
+> weekly check report "no updates" and silently hide the unmerged remainder. Only advance a baseline
+> when the upstream commit has been merged **in full** (or every remaining item explicitly declined).
+
+### Selectively merged (baselines intentionally unchanged)
+
+| Our release | Upstream source | What was taken | What was NOT taken |
+|---|---|---|---|
+| 2.2.1 | Grok `5bef5a8` (in `33a5cc2..97b8b86`) | Refresh exchange moved inside the credential lock; effort preservation (extended with a list-payload fallback); forward-compatible output-cap / `input_modalities` parsing | Upstream `logic.js` module split, `withLastGood` stale-usage hint, usage TTL 60s→5min, client feature badges / default-model label |
+| 2.2.1 | Antigravity `c439650` (v1.3.14) | `catalog-store.ts` cold-start CLI union (`#hasDiskCache`, `#initialCliUnionDone`, `shrinkDetected`) | Offloaded-media allow-list (#13), managed minimal CustomAgent, `adapter.ts` −749 split into `session-lifecycle.ts` / `turn-registry.ts`, and the related `permission.ts` / `turn-runner.ts` / `transcript.ts` / `binary.ts` / `acp-runtime.ts` changes |
+
 Secondary (not merged directly, watch only if the fork stalls):
 [`KouzakiUmi/dsh-antigravity-acp`](https://github.com/KouzakiUmi/dsh-antigravity-acp) — original
 upstream of the AlaIchhe fork.

@@ -2,7 +2,7 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
-## 2.2.1 — unreleased
+## 2.2.1 — 2026-12-09
 
 Merges three upstream fixes found by the first scheduled upstream check
 (`TuDouPn/dsh-grok-xai` `5bef5a8`, `AlaIchhe/dsh-antigravity-acp` v1.3.14). No refactor, no new
