@@ -205,6 +205,7 @@ export class AntigravityHostController {
   private _installInflight: Promise<InstallCliResult> | undefined
 
   private _mounted = false
+  private _mountRequested = false
   private _disposed = false
   private _adapterConflict = false
   private _adapterConflictMessage: string | undefined
@@ -402,6 +403,10 @@ export class AntigravityHostController {
    * Plain test doubles (no `inject`) activate directly.
    */
   mount(cordisCtx?: Context): void {
+    // `createController()` and `apply()` both mount; bind exactly one inject scope so the runtime is
+    // not registered/torn down twice.
+    if (this._mountRequested || this._disposed) return
+    this._mountRequested = true
     const targetCtx = (cordisCtx ?? this._rawCtx) as unknown as Record<string, unknown>
     const injectFn = targetCtx.inject as
       | ((deps: string[], cb: (scope: Record<string, unknown>) => void) => void)
