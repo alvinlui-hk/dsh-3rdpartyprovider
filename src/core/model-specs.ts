@@ -219,6 +219,16 @@ interface CacheEnvelope {
   doc: unknown
 }
 
+/** Keep only the providers any plan reads, so the disk cache stays a few KB instead of ~7 MB. */
+function pickProviders(doc: unknown): unknown {
+  if (!isRecord(doc)) return doc
+  const out: Record<string, unknown> = {}
+  for (const providerId of new Set(Object.values(MODELS_DEV_PROVIDER))) {
+    if (Object.hasOwn(doc, providerId)) out[providerId] = doc[providerId]
+  }
+  return out
+}
+
 export interface ModelsDevSourceOptions {
   /** Null disables the disk cache. */
   cachePath?: string | null
@@ -334,7 +344,8 @@ export class ModelsDevSource implements ModelSpecSource {
       const doc = await this._fetchDoc()
       if (doc !== undefined) {
         this._build(doc)
-        if (cachePath) await this._writeCache(cachePath, doc).catch(() => undefined)
+        // Cache only the three providers we read, not the whole ~7 MB catalogue.
+        if (cachePath) await this._writeCache(cachePath, pickProviders(doc)).catch(() => undefined)
         return
       }
     }

@@ -93,6 +93,25 @@ describe('ModelsDevSource — resolution order', () => {
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ fetchedAt: at, doc: fresh })
   })
 
+  it('caches only the three providers it reads, not the whole catalogue', async () => {
+    const file = cacheFile()
+    const live = {
+      ...doc('zai-coding-plan', { 'glm-5.3': row() }),
+      'alibaba-token-plan': { models: { 'qwen4-max': row() } },
+      minimax: { models: { 'MiniMax-M4': row() } },
+      anthropic: { models: { 'claude-x': row() } },
+      openai: { models: { 'gpt-x': row() } },
+      'some-other-router': { models: { y: row() } },
+    }
+    const { impl } = fetchDouble({ status: 200, body: live })
+    const s = new ModelsDevSource({ cachePath: file, snapshot: SNAP, fetchImpl: impl, now: () => T0 })
+    await s.knownIds('zai')
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as { doc: Record<string, unknown> }
+    expect(Object.keys(saved.doc).sort()).toEqual(['alibaba-token-plan', 'minimax', 'zai-coding-plan'])
+    // A model from a provider we dropped was still readable from the live doc for this session.
+    expect((await s.spec('minimax', 'MiniMax-M4'))?.contextWindow).toBe(1_000_000)
+  })
+
   it('ignores a clock that went backwards (cache from the future is not "fresh")', async () => {
     const file = cacheFile()
     writeFileSync(file, JSON.stringify({ fetchedAt: T0 + MODELS_DEV_TTL_MS * 4, doc: doc('zai-coding-plan', {}) }))
