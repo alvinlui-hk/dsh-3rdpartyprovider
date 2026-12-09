@@ -1,6 +1,7 @@
 /**
  * "Models" tab: searchable grouped `ModelList` with live `hiddenModels` switches
- * plus a built-in "Quick test call" card verifying live DSH LLM routes.
+ * (covering StarAPI, RC, Grok xAI, and Google Antigravity ACP) plus a built-in
+ * "Quick test call" card verifying live DSH LLM routes.
  */
 import React from 'react'
 import {
@@ -14,6 +15,9 @@ import {
 } from 'dsh-provider-ui'
 import type { ModelListItem } from 'dsh-provider-ui'
 import {
+  AGY_HIDDEN_PREFIX,
+  AGY_PROVIDER_ID,
+  agyModelHideKey,
   EFFORT_ORDER,
   GROUP_IDS,
   GROUP_META,
@@ -22,6 +26,9 @@ import type {
   GroupId,
   GroupModelView,
   GroupStateView,
+  ModelRowView,
+  ModelsResult,
+  TestGroupId,
   TestModelResult,
 } from '../../shared/rpc-contract.js'
 import { createStaticTranslator, formatErrorText, formatTokens, formatUsdPerMillion } from '../i18n.js'
@@ -36,29 +43,51 @@ function effectiveContextTokens(model: GroupModelView): number | null {
   return null
 }
 
+interface QuickTestModelOption {
+  id: string
+  hideKey: string
+  efforts: readonly string[]
+}
+
 function QuickTestCard({
   groups,
+  agyModels,
   hiddenModels,
   api,
   t,
 }: {
   groups: Partial<Record<GroupId, GroupStateView>>
+  agyModels?: ModelsResult | null
   hiddenModels: readonly string[]
   api: StarapiClientApi
   t: TranslateFn
 }) {
   const hiddenSet = React.useMemo(() => new Set(hiddenModels), [hiddenModels])
-  const activeGroups = React.useMemo(
-    () =>
-      GROUP_IDS.filter((id) => {
-        const g = groups[id]
-        if (!g?.configured || g.job.running) return false
-        return g.models.some((m) => !hiddenSet.has(m.hideKey))
-      }),
-    [groups, hiddenSet],
-  )
 
-  const [selectedGroup, setSelectedGroup] = React.useState<GroupId>('claude')
+  const visibleAgyModels: QuickTestModelOption[] = React.useMemo(() => {
+    if (!agyModels || agyModels.adapterConflict) return []
+    return agyModels.models
+      .map((m) => ({
+        id: m.id,
+        hideKey: m.hideKey ?? agyModelHideKey(m.id),
+        efforts: m.efforts ?? [],
+      }))
+      .filter((m) => !hiddenSet.has(m.hideKey))
+  }, [agyModels, hiddenSet])
+
+  const activeGroups = React.useMemo(() => {
+    const out: TestGroupId[] = GROUP_IDS.filter((id) => {
+      const g = groups[id]
+      if (!g?.configured || g.job.running) return false
+      return g.models.some((m) => !hiddenSet.has(m.hideKey))
+    })
+    if (visibleAgyModels.length > 0) {
+      out.push(AGY_PROVIDER_ID)
+    }
+    return out
+  }, [groups, hiddenSet, visibleAgyModels])
+
+  const [selectedGroup, setSelectedGroup] = React.useState<TestGroupId>('claude')
   const [selectedModel, setSelectedModel] = React.useState('')
   const [selectedEffort, setSelectedEffort] = React.useState('')
   const [testing, setTesting] = React.useState(false)
@@ -79,10 +108,12 @@ function QuickTestCard({
     }
   }, [activeGroups, selectedGroup])
 
-  const groupModels = React.useMemo(
-    () => (groups[selectedGroup]?.models ?? []).filter((m) => !hiddenSet.has(m.hideKey)),
-    [groups, selectedGroup, hiddenSet],
-  )
+  const groupModels: QuickTestModelOption[] = React.useMemo(() => {
+    if (selectedGroup === AGY_PROVIDER_ID) return visibleAgyModels
+    return (groups[selectedGroup]?.models ?? [])
+      .filter((m) => !hiddenSet.has(m.hideKey))
+      .map((m) => ({ id: m.id, hideKey: m.hideKey, efforts: m.efforts }))
+  }, [groups, selectedGroup, hiddenSet, visibleAgyModels])
 
   React.useEffect(() => {
     if (groupModels.length > 0 && !groupModels.some((m) => m.id === selectedModel)) {
@@ -104,6 +135,9 @@ function QuickTestCard({
 
   if (activeGroups.length === 0) return null
 
+  const usesModelDefaultEffort =
+    selectedGroup === AGY_PROVIDER_ID || GROUP_META[selectedGroup].authKind === 'oauth'
+
   const runTest = async () => {
     if (!selectedModel || testing) return
     setTesting(true)
@@ -118,7 +152,9 @@ function QuickTestCard({
       if (aliveRef.current) setResult(res)
     } catch (err) {
       if (aliveRef.current) {
-        setErrorText(formatErrorText(t, err, GROUP_META[selectedGroup].relayLabel))
+        const label =
+          selectedGroup === AGY_PROVIDER_ID ? 'Antigravity' : GROUP_META[selectedGroup].relayLabel
+        setErrorText(formatErrorText(t, err, label))
       }
     } finally {
       if (aliveRef.current) setTesting(false)
@@ -147,7 +183,7 @@ function QuickTestCard({
               disabled={testing}
               value={selectedGroup}
               onChange={(e) => {
-                setSelectedGroup(e.target.value as GroupId)
+                setSelectedGroup(e.target.value as TestGroupId)
                 setResult(null)
                 setErrorText(null)
               }}
@@ -187,7 +223,7 @@ function QuickTestCard({
               onChange={(e) => setSelectedEffort(e.target.value)}
             >
               <option value="">
-                {GROUP_META[selectedGroup].authKind === 'oauth' ? t('test.modelDefaultEffort') : t('test.defaultEffort')}
+                {usesModelDefaultEffort ? t('test.modelDefaultEffort') : t('test.defaultEffort')}
               </option>
               {availableEfforts.map((lvl) => (
                 <option key={lvl} value={lvl}>
@@ -265,6 +301,7 @@ export function syncStatusText(
 
 export function ModelsTab({
   groups,
+  agyModels,
   hiddenModels,
   disabled,
   refreshing,
@@ -276,6 +313,7 @@ export function ModelsTab({
   t = DEFAULT_T,
 }: {
   groups: Partial<Record<GroupId, GroupStateView>>
+  agyModels?: ModelsResult | null
   hiddenModels: readonly string[]
   disabled: boolean
   refreshing: boolean
@@ -360,11 +398,100 @@ export function ModelsTab({
     }
   }
 
+  // v2.2.0: Google Antigravity (ACP) models + any hidden `antigravity-acp/*` keys not in current catalog
+  const agyCatalogRows: Array<ModelRowView & { inCatalog: boolean; hideKey: string }> = []
+  const knownAgyHideKeys = new Set<string>()
+  for (const m of agyModels?.models ?? []) {
+    const hideKey = m.hideKey ?? agyModelHideKey(m.id)
+    knownAgyHideKeys.add(hideKey)
+    agyCatalogRows.push({ ...m, hideKey, inCatalog: true })
+  }
+  for (const rawHidden of hiddenModels) {
+    if (rawHidden.startsWith(AGY_HIDDEN_PREFIX) && !knownAgyHideKeys.has(rawHidden)) {
+      const bareId = rawHidden.slice(AGY_HIDDEN_PREFIX.length)
+      if (bareId) {
+        agyCatalogRows.push({ id: bareId, name: bareId, hideKey: rawHidden, inCatalog: false })
+      }
+    }
+  }
+
+  if (agyCatalogRows.length > 0) {
+    const agyGroupTitle = t(`group.title.${AGY_PROVIDER_ID}`)
+    for (const row of agyCatalogRows) {
+      const rowEfforts = row.efforts ?? []
+      const effortsText = EFFORT_ORDER.filter((lvl) => rowEfforts.includes(lvl))
+        .map((lvl) => t(`effort.${lvl}`))
+        .join(' · ')
+      const metaParts: string[] = []
+      if (row.inCatalog) {
+        metaParts.push(t('models.contextMeta', { value: formatTokens(row.contextWindow ?? null) }))
+        if (effortsText) {
+          metaParts.push(t('models.effortsMeta', { value: effortsText }))
+        } else if (row.effortsDisabled) {
+          metaParts.push(t('models.effortsMeta', { value: t('models.reasoningFixed') }))
+        }
+      } else {
+        metaParts.push(t('agy.models.notInCatalog'))
+      }
+
+      const displayName = row.name && row.name !== row.id ? `${row.name} (${row.id})` : row.id
+      items.push({
+        id: row.hideKey,
+        name: displayName,
+        group: agyGroupTitle,
+        enabled: !hiddenSet.has(row.hideKey),
+        title: row.inCatalog
+          ? `${agyGroupTitle} · ${displayName}`
+          : `${agyGroupTitle} · ${row.id} · ${t('agy.models.notInCatalog')}`,
+        ...(!row.inCatalog
+          ? {
+              badges: [{ label: t('agy.models.notInCatalog'), tone: 'warn' as const }],
+            }
+          : {}),
+        meta: metaParts,
+      })
+    }
+  }
+
   const hiddenCount = items.filter((item) => !item.enabled).length
-  const syncRows = GROUP_IDS.filter((id) => groups[id]?.configured).map((id) => ({
+  const syncRows: Array<{ id: string; text: string; problem: boolean }> = GROUP_IDS.filter(
+    (id) => groups[id]?.configured,
+  ).map((id) => ({
     id,
     ...syncStatusText(t, groups[id]?.lastSync),
   }))
+
+  if (agyModels && (agyModels.adapterConflict || agyModels.status === 'error' || agyCatalogRows.length > 0)) {
+    const totalAgy = agyModels.models.length
+    const visibleAgy = agyModels.models.filter(
+      (m) => !hiddenSet.has(m.hideKey ?? agyModelHideKey(m.id)),
+    ).length
+    if (agyModels.adapterConflict) {
+      syncRows.push({
+        id: AGY_PROVIDER_ID,
+        text: t('agy.models.syncConflict'),
+        problem: true,
+      })
+    } else if (agyModels.status === 'error' && agyModels.message) {
+      syncRows.push({
+        id: AGY_PROVIDER_ID,
+        text: t('models.sync.failed', { error: agyModels.message }),
+        problem: true,
+      })
+    } else if (totalAgy > 0 && visibleAgy === 0) {
+      syncRows.push({
+        id: AGY_PROVIDER_ID,
+        text: t('agy.models.syncAllHidden'),
+        problem: false,
+      })
+    } else if (totalAgy > 0) {
+      syncRows.push({
+        id: AGY_PROVIDER_ID,
+        text: t('agy.models.syncActive', { visible: visibleAgy, total: totalAgy }),
+        problem: false,
+      })
+    }
+  }
 
   return (
     <div style={{ display: 'grid', gap: '14px' }}>
@@ -410,7 +537,13 @@ export function ModelsTab({
       />
 
       {api ? (
-        <QuickTestCard groups={groups} hiddenModels={hiddenModels} api={api} t={t} />
+        <QuickTestCard
+          groups={groups}
+          agyModels={agyModels}
+          hiddenModels={hiddenModels}
+          api={api}
+          t={t}
+        />
       ) : null}
     </div>
   )

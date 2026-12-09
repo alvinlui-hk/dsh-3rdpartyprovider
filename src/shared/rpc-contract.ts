@@ -3,6 +3,23 @@
  * Must contain ZERO Node built-in (`node:*`) dependencies (`tsconfig.client.json` enforces this).
  */
 import type { InvocationDescriptor, TypertCodec, TypertSchema } from '@deepseek-ai/dsh-typert-protocol'
+import {
+  AGY_PROVIDER_ID,
+  parseAccountIdRequest,
+  parseAccountsResult,
+  parseImportRefreshTokenRequest,
+  parseInstallCliResult,
+  parseListModelsRequest,
+  parseMaintainStorageRequest,
+  parseModelsResult,
+  parseQuotaSnapshot,
+  parseReadQuotaRequest,
+  parseStartLoginRequest,
+  parseStorageStatsResult,
+  parseSubmitCallbackRequest,
+} from './agy-rpc.js'
+
+export * from './agy-rpc.js'
 
 export const PACKAGE_NAME = '@alvinlui-hk/dsh-starapi'
 export const REMOTE_SERVICE_NAME = 'starapi'
@@ -13,9 +30,11 @@ export type RelayGroupId = (typeof RELAY_GROUP_IDS)[number]
 
 export const GROUP_IDS = ['claude', 'codex', 'rc-claude', 'rc-codex', 'grok-xai'] as const
 export type GroupId = (typeof GROUP_IDS)[number]
+export type TestGroupId = GroupId | typeof AGY_PROVIDER_ID
 
 export const PROVIDER_IDS = ['starapi-claude', 'starapi-codex', 'rc-claude', 'rc-codex', 'xai'] as const
 export type ProviderId = (typeof PROVIDER_IDS)[number]
+export type TestProviderId = ProviderId | typeof AGY_PROVIDER_ID
 
 export const GATEWAY_IDS = ['starapi', 'rc', 'xai'] as const
 export type GatewayId = (typeof GATEWAY_IDS)[number]
@@ -87,6 +106,14 @@ export function isRelayGroupId(value: unknown): value is RelayGroupId {
 
 export function isGroupId(value: unknown): value is GroupId {
   return typeof value === 'string' && (GROUP_IDS as readonly string[]).includes(value)
+}
+
+export function isTestGroupId(value: unknown): value is TestGroupId {
+  return isGroupId(value) || value === AGY_PROVIDER_ID
+}
+
+export function providerIdForTestGroup(group: TestGroupId): TestProviderId {
+  return group === AGY_PROVIDER_ID ? AGY_PROVIDER_ID : GROUP_META[group].providerId
 }
 
 export function isGatewayId(value: unknown): value is GatewayId {
@@ -331,8 +358,8 @@ export interface UsageSnapshot {
 
 export interface TestModelResult {
   passed: boolean
-  group: GroupId
-  providerId: ProviderId
+  group: TestGroupId
+  providerId: TestProviderId
   model: string
   effort: string | null
   text: string
@@ -364,7 +391,7 @@ export interface ReadUsageRequest {
 }
 
 export interface TestModelRequest {
-  group: GroupId
+  group: TestGroupId
   model: string
   effort?: string
 }
@@ -433,7 +460,7 @@ export function parseReadUsageRequest(value: unknown): ReadUsageRequest | undefi
 }
 
 export function parseTestModelRequest(value: unknown): TestModelRequest {
-  if (!isRecord(value) || !isGroupId(value.group)) {
+  if (!isRecord(value) || !isTestGroupId(value.group)) {
     throw new TypeError('Invalid TestModelRequest.group')
   }
   if (typeof value.model !== 'string' || !value.model.trim()) {
@@ -487,13 +514,15 @@ export function parseUsageSnapshot(value: unknown): UsageSnapshot {
 }
 
 export function parseTestModelResult(value: unknown): TestModelResult {
-  if (!isRecord(value) || typeof value.passed !== 'boolean' || !isGroupId(value.group)) {
+  if (!isRecord(value) || typeof value.passed !== 'boolean' || !isTestGroupId(value.group)) {
     throw new TypeError('Invalid TestModelResult')
   }
   return value as unknown as TestModelResult
 }
 
 const groupStateCodec = strictCodec(`${PACKAGE_NAME}#GroupStateView`, parseGroupStateView)
+const agyAccountsCodec = strictCodec(`${PACKAGE_NAME}#AgyAccountsResult`, parseAccountsResult)
+const agyStorageStatsCodec = strictCodec(`${PACKAGE_NAME}#AgyStorageStatsResult`, parseStorageStatsResult)
 
 function directMethod(
   method: string,
@@ -556,4 +585,55 @@ export const STARAPI_REMOTE_INVOCATIONS: readonly InvocationDescriptor[] = [
   ),
   directMethod('startGrokSignIn', undefined, groupStateCodec),
   directMethod('cancelGrokSignIn', undefined, groupStateCodec),
+  // v2.2.0: Google Antigravity (ACP) management, quota, model catalog, and session storage RPCs.
+  directMethod(
+    'agyReadQuota',
+    strictCodec(`${PACKAGE_NAME}#AgyReadQuotaRequest`, parseReadQuotaRequest),
+    strictCodec(`${PACKAGE_NAME}#AgyQuotaSnapshot`, parseQuotaSnapshot),
+    true,
+  ),
+  directMethod(
+    'agyListModels',
+    strictCodec(`${PACKAGE_NAME}#AgyListModelsRequest`, parseListModelsRequest),
+    strictCodec(`${PACKAGE_NAME}#AgyModelsResult`, parseModelsResult),
+    true,
+  ),
+  directMethod('agyListAccounts', undefined, agyAccountsCodec),
+  directMethod(
+    'agyStartAccountLogin',
+    strictCodec(`${PACKAGE_NAME}#AgyStartLoginRequest`, parseStartLoginRequest),
+    agyAccountsCodec,
+  ),
+  directMethod(
+    'agyImportAccountRefreshToken',
+    strictCodec(`${PACKAGE_NAME}#AgyImportRefreshTokenRequest`, parseImportRefreshTokenRequest),
+    agyAccountsCodec,
+  ),
+  directMethod(
+    'agySubmitAccountCallback',
+    strictCodec(`${PACKAGE_NAME}#AgySubmitCallbackRequest`, parseSubmitCallbackRequest),
+    agyAccountsCodec,
+  ),
+  directMethod('agyCancelAccountLogin', undefined, agyAccountsCodec),
+  directMethod(
+    'agyActivateAccount',
+    strictCodec(`${PACKAGE_NAME}#AgyActivateAccountRequest`, parseAccountIdRequest),
+    agyAccountsCodec,
+  ),
+  directMethod(
+    'agyRemoveAccount',
+    strictCodec(`${PACKAGE_NAME}#AgyRemoveAccountRequest`, parseAccountIdRequest),
+    agyAccountsCodec,
+  ),
+  directMethod(
+    'agyInstallCli',
+    undefined,
+    strictCodec(`${PACKAGE_NAME}#AgyInstallCliResult`, parseInstallCliResult),
+  ),
+  directMethod('agyGetStorageStats', undefined, agyStorageStatsCodec),
+  directMethod(
+    'agyMaintainStorage',
+    strictCodec(`${PACKAGE_NAME}#AgyMaintainStorageRequest`, parseMaintainStorageRequest),
+    agyStorageStatsCodec,
+  ),
 ]

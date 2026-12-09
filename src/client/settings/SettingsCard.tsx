@@ -1,9 +1,10 @@
 /**
- * 3rdPartyProvider Settings Card (`Providers & Keys` / `Models` / `Connection & Advanced`).
+ * 3rdPartyProvider Settings Card (4 tabs: `Providers & Keys` / `Antigravity` / `Models` / `Connection & Advanced`).
  */
 import React from 'react'
 import { Button, DirtyBar, Notice, ProviderShell } from 'dsh-provider-ui'
 import {
+  agyModelHideKey,
   canonicalHiddenModels,
   GROUP_IDS,
   matchSettingsNamespace,
@@ -11,8 +12,10 @@ import {
   SETTINGS_ENTRY_ID,
 } from '../../shared/rpc-contract.js'
 import type {
+  AccountsResult,
   GroupId,
   GroupStateView,
+  ModelsResult,
   SettingsNamespaceLike,
 } from '../../shared/rpc-contract.js'
 import { formatErrorText, useClientTranslator } from '../i18n.js'
@@ -27,6 +30,7 @@ import {
   validateAdvancedDraft,
 } from './AdvancedTab.js'
 import type { AdvancedSettingsDraft } from './AdvancedTab.js'
+import { AntigravityTab } from './AntigravityTab.js'
 import { ModelsTab } from './ModelsTab.js'
 import { ProvidersTab } from './ProvidersTab.js'
 
@@ -53,8 +57,10 @@ export function ThirdPartySettingsCard({
   locale?: ClientLocaleServiceLike
 }) {
   const t = useClientTranslator(locale)
-  const [tab, setTab] = React.useState<'providers' | 'models' | 'advanced'>('providers')
+  const [tab, setTab] = React.useState<'providers' | 'antigravity' | 'models' | 'advanced'>('providers')
   const [groups, setGroups] = React.useState<Partial<Record<GroupId, GroupStateView>>>({})
+  const [agyAccounts, setAgyAccounts] = React.useState<AccountsResult | null>(null)
+  const [agyModels, setAgyModels] = React.useState<ModelsResult | null>(null)
   const [refreshingStates, setRefreshingStates] = React.useState(false)
   const [statesError, setStatesError] = React.useState<string | null>(null)
 
@@ -71,6 +77,7 @@ export function ThirdPartySettingsCard({
 
   const aliveRef = React.useRef(true)
   const statesReqRef = React.useRef(0)
+  const agyModelsReqRef = React.useRef(0)
   const baselineHiddenRef = React.useRef<string[]>([])
   const desiredHiddenRef = React.useRef<string[]>([])
   const hiddenFlushingRef = React.useRef(false)
@@ -86,12 +93,47 @@ export function ThirdPartySettingsCard({
     }
   }, [])
 
+  const loadAgyState = React.useCallback(
+    async (forceModels = false) => {
+      const mReqId = ++agyModelsReqRef.current
+      const tasks: Promise<void>[] = []
+      if (api.agyListModels) {
+        tasks.push(
+          api
+            .agyListModels(forceModels)
+            .then((res) => {
+              if (aliveRef.current && mReqId === agyModelsReqRef.current) {
+                setAgyModels(res)
+              }
+            })
+            .catch(() => {
+              /* ignore optional Antigravity catalog errors on pre-2.2 hosts */
+            }),
+        )
+      }
+      if (api.agyListAccounts) {
+        tasks.push(
+          api
+            .agyListAccounts()
+            .then((res) => {
+              if (aliveRef.current) setAgyAccounts(res)
+            })
+            .catch(() => {
+              /* ignore optional Antigravity accounts errors on pre-2.2 hosts */
+            }),
+        )
+      }
+      if (tasks.length > 0) await Promise.all(tasks)
+    },
+    [api],
+  )
+
   const loadStates = React.useCallback(
     async (manual = false) => {
       const reqId = ++statesReqRef.current
       if (manual) setRefreshingStates(true)
       try {
-        const res = await api.getAllStates()
+        const [res] = await Promise.all([api.getAllStates(), loadAgyState(manual)])
         if (!aliveRef.current || reqId !== statesReqRef.current) return
         setGroups(res.groups)
         setStatesError(null)
@@ -105,7 +147,7 @@ export function ThirdPartySettingsCard({
         }
       }
     },
-    [api, t],
+    [api, loadAgyState, t],
   )
 
   const loadSettings = React.useCallback(async () => {
@@ -161,6 +203,9 @@ export function ThirdPartySettingsCard({
     const offStates = api.subscribeStatesChanged(() => {
       void loadStates(false)
     })
+    const offAgyAccount = api.agySubscribeAccountChanged?.(() => {
+      void loadAgyState(false)
+    })
     const offRemote = remote?.$on?.('settings:updated', (ns?: string) => {
       if (isMatchingNamespaceId(ns, matchedNsRef.current)) {
         void loadSettings()
@@ -169,9 +214,10 @@ export function ThirdPartySettingsCard({
     })
     return () => {
       offStates()
+      offAgyAccount?.()
       offRemote?.()
     }
-  }, [api, remote, loadStates, loadSettings])
+  }, [api, remote, loadStates, loadAgyState, loadSettings])
 
   const anyJobRunning = GROUP_IDS.some(
     (id) => groups[id]?.job.running === true || groups[id]?.oauth?.inFlight === true,
@@ -198,7 +244,6 @@ export function ThirdPartySettingsCard({
       try {
         unwrapEnvelope(await remote.settings.mutate(ns, ops, initialRev))
       } catch (err) {
-        // One retry on revision conflict after re-describing settings
         const doc = unwrapEnvelope(await remote.settings.describe()) as SettingsDocument
         const fresh = matchSettingsNamespace(doc.namespaces)
         if (typeof fresh?.revision === 'number' && fresh.revision !== initialRev) {
@@ -230,8 +275,6 @@ export function ThirdPartySettingsCard({
         await loadSettings()
       }
       if (aliveRef.current && wrote) {
-        // v2.0.1: do not rely only on `loader/volatile-update`; sync the routes now and show the
-        // per-group `lastSync` it returns (falls back to plain states on pre-2.0.1 hosts).
         try {
           const res = await api.syncVisibility()
           if (aliveRef.current) {
@@ -293,7 +336,17 @@ export function ThirdPartySettingsCard({
     const pollParsed = parseBoundedInt(advDraft.usagePollMinutes, 0, 60)
     const timeoutParsed = parseBoundedInt(advDraft.probeTimeoutMs, 5_000, 120_000)
     const budgetParsed = parseBoundedInt(advDraft.probeBudgetMs, 15_000, 600_000)
-    if (pollParsed === undefined || timeoutParsed === undefined || budgetParsed === undefined) return
+    const idleParsed = parseBoundedInt(advDraft.antigravity.idleRecycleMs, 0, 3_600_000)
+    const graceParsed = parseBoundedInt(advDraft.antigravity.cancelGraceMs, 0, 60_000)
+    if (
+      pollParsed === undefined
+      || timeoutParsed === undefined
+      || budgetParsed === undefined
+      || idleParsed === undefined
+      || graceParsed === undefined
+    ) {
+      return
+    }
 
     const nextRoots = {
       claude: advDraft.roots.claude.trim(),
@@ -302,6 +355,21 @@ export function ThirdPartySettingsCard({
       'rc-codex': advDraft.roots['rc-codex'].trim(),
     }
 
+    const nextAgy = {
+      proxyUrl: advDraft.antigravity.proxyUrl.trim(),
+      agyCliPath: advDraft.antigravity.agyCliPath.trim(),
+      resumeSessions: advDraft.antigravity.resumeSessions,
+      idleRecycleMs: idleParsed,
+      cancelGraceMs: graceParsed,
+    }
+
+    const agyChanged =
+      advDraft.antigravity.proxyUrl.trim() !== advBaseline.antigravity.proxyUrl.trim()
+      || advDraft.antigravity.agyCliPath.trim() !== advBaseline.antigravity.agyCliPath.trim()
+      || advDraft.antigravity.resumeSessions !== advBaseline.antigravity.resumeSessions
+      || advDraft.antigravity.idleRecycleMs.trim() !== advBaseline.antigravity.idleRecycleMs.trim()
+      || advDraft.antigravity.cancelGraceMs.trim() !== advBaseline.antigravity.cancelGraceMs.trim()
+
     const ops: Array<{ op: 'set'; path: string[]; value: unknown }> = [
       { op: 'set', path: ['roots'], value: nextRoots },
       { op: 'set', path: ['baseURL'], value: '' },
@@ -309,6 +377,7 @@ export function ThirdPartySettingsCard({
       { op: 'set', path: ['usagePollMinutes'], value: pollParsed },
       { op: 'set', path: ['probeTimeoutMs'], value: timeoutParsed },
       { op: 'set', path: ['probeBudgetMs'], value: budgetParsed },
+      ...(agyChanged ? [{ op: 'set' as const, path: ['antigravity'], value: nextAgy }] : []),
     ]
 
     setSaving(true)
@@ -322,6 +391,13 @@ export function ThirdPartySettingsCard({
         usagePollMinutes: String(pollParsed),
         probeTimeoutMs: String(timeoutParsed),
         probeBudgetMs: String(budgetParsed),
+        antigravity: {
+          proxyUrl: nextAgy.proxyUrl,
+          agyCliPath: nextAgy.agyCliPath,
+          resumeSessions: nextAgy.resumeSessions,
+          idleRecycleMs: String(idleParsed),
+          cancelGraceMs: String(graceParsed),
+        },
       }
       advBaselineRef.current = normalized
       setAdvBaseline(normalized)
@@ -329,9 +405,6 @@ export function ThirdPartySettingsCard({
       api.setPillConfig({ enabled: normalized.usagePillEnabled, pollMinutes: pollParsed })
       api.notifyStatesChanged({ invalidateGateway: 'all' })
       setStatus({ kind: 'ok', text: t('settings.saved') })
-      // v2.0.1: roots/baseURL drive the llm-pi-ai route baseURL. Sync now instead of relying only on
-      // `loader/volatile-update` (the same gap hiddenModels had in 2.0.0). Idempotent when nothing
-      // changed: the host just records `unchanged`.
       let synced = false
       try {
         const res = await api.syncVisibility()
@@ -343,6 +416,9 @@ export function ThirdPartySettingsCard({
         }
       } catch (err) {
         if (aliveRef.current) setStatus({ kind: 'error', text: formatErrorText(t, err) })
+      }
+      if (agyChanged) {
+        void loadAgyState(false)
       }
       if (!aliveRef.current) return
       await loadSettings()
@@ -358,11 +434,16 @@ export function ThirdPartySettingsCard({
   }
 
   const totalConfigured = GROUP_IDS.filter((id) => groups[id]?.configured).length
-  const totalVisibleModels = GROUP_IDS.reduce((acc, id) => {
+  const readyAgyAccounts = (agyAccounts?.accounts ?? []).filter((a) => a.ready).length
+  const visibleRelayAndGrokModels = GROUP_IDS.reduce((acc, id) => {
     const g = groups[id]
     if (!g?.configured) return acc
     return acc + g.models.filter((m) => !hiddenDraft.includes(m.hideKey)).length
   }, 0)
+  const visibleAgyModels = (agyModels?.models ?? []).filter(
+    (m) => !hiddenDraft.includes(m.hideKey ?? agyModelHideKey(m.id)),
+  ).length
+  const totalVisibleModels = visibleRelayAndGrokModels + visibleAgyModels
 
   return (
     <ProviderShell
@@ -396,6 +477,20 @@ export function ThirdPartySettingsCard({
           ),
         },
         {
+          id: 'antigravity',
+          label: `${t('settings.tab.antigravity')}${readyAgyAccounts > 0 ? ` (${readyAgyAccounts})` : ''}`,
+          keepMounted: true,
+          content: (
+            <AntigravityTab
+              api={api}
+              active={tab === 'antigravity'}
+              initialState={agyAccounts}
+              onAccountsUpdated={setAgyAccounts}
+              t={t}
+            />
+          ),
+        },
+        {
           id: 'models',
           label: `${t('settings.tab.models')}${totalVisibleModels > 0 ? ` (${totalVisibleModels})` : ''}`,
           keepMounted: true,
@@ -405,6 +500,7 @@ export function ThirdPartySettingsCard({
               {settingsLoaded && !writable ? <Notice kind="warn">{t('settings.readonly')}</Notice> : null}
               <ModelsTab
                 groups={groups}
+                agyModels={agyModels}
                 hiddenModels={hiddenDraft}
                 disabled={!writable}
                 refreshing={refreshingStates}
@@ -430,6 +526,8 @@ export function ThirdPartySettingsCard({
                 draft={advDraft}
                 disabled={!writable || saving}
                 onChange={setAdvDraft}
+                api={api}
+                active={tab === 'advanced'}
                 t={t}
               />
               <DirtyBar

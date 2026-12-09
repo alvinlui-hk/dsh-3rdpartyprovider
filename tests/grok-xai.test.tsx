@@ -537,7 +537,7 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
       testModel: async ({ group, model }) => ({
         passed: true,
         group,
-        providerId: GROUP_META[group].providerId,
+        providerId: group === 'antigravity-acp' ? 'antigravity-acp' : GROUP_META[group].providerId,
         model,
         effort: null,
         text: 'pong',

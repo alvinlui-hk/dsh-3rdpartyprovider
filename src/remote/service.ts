@@ -18,11 +18,17 @@ import {
   STARAPI_REMOTE_INVOCATIONS,
 } from '../shared/rpc-contract.js'
 import type {
+  AccountsResult,
   AllStatesResult,
   GroupStateView,
+  InstallCliResult,
+  ModelsResult,
+  QuotaSnapshot,
+  StorageStatsResult,
   TestModelResult,
   UsageSnapshot,
 } from '../shared/rpc-contract.js'
+import { StarapiError } from '../core/errors.js'
 import type { ThirdPartyController } from '../core/controller.js'
 
 interface TypertContribution {
@@ -158,5 +164,61 @@ export class StarapiRemoteService extends TypertRemoteService {
 
   async cancelGrokSignIn(): Promise<GroupStateView> {
     return this._controller.cancelGrokSignIn()
+  }
+
+  private requireAntigravity() {
+    const agy = this._controller.antigravity
+    if (!agy) {
+      throw new StarapiError('AGY_UNAVAILABLE', 'antigravity-acp subsystem is not initialized')
+    }
+    return agy
+  }
+
+  async agyReadQuota(request?: unknown): Promise<QuotaSnapshot> {
+    return this.requireAntigravity().readQuota(request)
+  }
+
+  async agyListModels(request?: unknown): Promise<ModelsResult> {
+    return this.requireAntigravity().listModels(request)
+  }
+
+  async agyListAccounts(): Promise<AccountsResult> {
+    return this.requireAntigravity().listAccounts()
+  }
+
+  async agyStartAccountLogin(request?: unknown): Promise<AccountsResult> {
+    return this.requireAntigravity().startAccountLogin(request)
+  }
+
+  async agyImportAccountRefreshToken(request?: unknown): Promise<AccountsResult> {
+    return this.requireAntigravity().importAccountRefreshToken(request)
+  }
+
+  async agySubmitAccountCallback(request?: unknown): Promise<AccountsResult> {
+    return this.requireAntigravity().submitAccountCallback(request)
+  }
+
+  async agyCancelAccountLogin(): Promise<AccountsResult> {
+    return this.requireAntigravity().cancelAccountLogin()
+  }
+
+  async agyActivateAccount(request?: unknown): Promise<AccountsResult> {
+    return this.requireAntigravity().activateAccount(request)
+  }
+
+  async agyRemoveAccount(request?: unknown): Promise<AccountsResult> {
+    return this.requireAntigravity().removeAccount(request)
+  }
+
+  async agyInstallCli(): Promise<InstallCliResult> {
+    return this.requireAntigravity().installCli()
+  }
+
+  async agyGetStorageStats(): Promise<StorageStatsResult> {
+    return this.requireAntigravity().getStorageStats()
+  }
+
+  async agyMaintainStorage(request?: unknown): Promise<StorageStatsResult> {
+    return this.requireAntigravity().maintainStorage(request)
   }
 }

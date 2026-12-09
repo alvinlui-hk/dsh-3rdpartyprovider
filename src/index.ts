@@ -9,17 +9,20 @@
  * - `settings.configure({ auto: false })` (suppresses raw schema form in favor of custom UI card)
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { AntigravityHostController } from './antigravity/host.js'
 import { PiAiProviderBackend } from './core/backend.js'
 import type { HostContextLike, ProviderBackend } from './core/backend.js'
 import { CatalogStore } from './core/catalog-store.js'
 import { ThirdPartyController } from './core/controller.js'
 import { registerStarapiRemote, StarapiRemoteService } from './remote/service.js'
 import { Config, liveHostConfig } from './settings.js'
-import type { ThirdPartyHostConfig, ThirdPartyPluginConfig } from './settings.js'
+import type { AntigravitySettingsConfig, ThirdPartyHostConfig, ThirdPartyPluginConfig } from './settings.js'
 import { resolvePluginCacheDir } from './storage/atomic-json.js'
 
 export { Config, liveHostConfig } from './settings.js'
-export type { ThirdPartyHostConfig, ThirdPartyPluginConfig } from './settings.js'
+export type { AntigravitySettingsConfig, ThirdPartyHostConfig, ThirdPartyPluginConfig } from './settings.js'
+export { AntigravityHostController } from './antigravity/host.js'
+export { AGY_PROVIDER_ID, agyModelHideKey, extractAgyHiddenModelIds } from './shared/rpc-contract.js'
 export { StarapiError, normalizeBaseURL, normalizeKey, redact } from './core/errors.js'
 export {
   buildClaudeEntry,
@@ -102,6 +105,12 @@ export const inject = ['credentials']
 export interface ApplyRuntimeOptions {
   /** Override cache directory (pass `null` in isolated unit tests for pure in-memory catalog). */
   cacheDir?: string | null
+  /** Override Antigravity cache directory (`null` forces pure in-memory ACP catalog & session map). */
+  agyCacheDir?: string | null
+  /** Override Antigravity accounts directory (`null` creates an isolated temp directory). */
+  agyAccountsDir?: string | null
+  /** Optional CLI locator override for Antigravity unit tests. */
+  agyFindCli?: () => string | undefined
   /** Optional custom `ProviderBackend` injection (e.g. future Option B adapter or test fake). */
   backend?: ProviderBackend
   /** Optional custom `fetch` implementation for tests. */
@@ -117,17 +126,43 @@ export function createController(
   const cacheDir = runtimeOptions.cacheDir === undefined ? resolvePluginCacheDir() : runtimeOptions.cacheDir
   const catalog = new CatalogStore(cacheDir)
   const backend = runtimeOptions.backend ?? new PiAiProviderBackend(ctx)
+  const agyCacheDir =
+    runtimeOptions.agyCacheDir !== undefined
+      ? runtimeOptions.agyCacheDir
+      : runtimeOptions.cacheDir === null
+        ? null
+        : undefined
+  const agyAccountsDir =
+    runtimeOptions.agyAccountsDir !== undefined
+      ? runtimeOptions.agyAccountsDir
+      : runtimeOptions.cacheDir === null
+        ? null
+        : undefined
+  const antigravity = new AntigravityHostController({
+    ctx,
+    readHiddenModels: () => config.hiddenModels,
+    readAgyConfig: () => config.antigravity ?? {},
+    ...(agyCacheDir !== undefined ? { cacheDir: agyCacheDir } : {}),
+    ...(agyAccountsDir !== undefined ? { accountsDir: agyAccountsDir } : {}),
+    ...(runtimeOptions.fetchImpl ? { fetchImpl: runtimeOptions.fetchImpl } : {}),
+    ...(runtimeOptions.agyFindCli ? { findCli: runtimeOptions.agyFindCli } : {}),
+  })
+  antigravity.mount()
   return new ThirdPartyController({
     ctx,
     backend,
     catalog,
     config,
+    antigravity,
     ...(runtimeOptions.fetchImpl ? { fetchImpl: runtimeOptions.fetchImpl } : {}),
   })
 }
 
 /** Top-level config keys whose live change must re-sync the provider routes in `llm-pi-ai`. */
 export const VISIBILITY_SYNC_KEYS: ReadonlySet<string> = new Set(['hiddenModels', 'roots', 'baseURL'])
+
+/** Top-level config keys whose live change updates the Antigravity ACP runtime / catalog immediately. */
+export const ANTIGRAVITY_SYNC_KEYS: ReadonlySet<string> = new Set(['hiddenModels', 'antigravity'])
 
 /** Minimal event surface `bindVolatileSync` needs (a Cordis `Context` or a test double). */
 export interface VolatileEventSource {
@@ -148,6 +183,9 @@ export function bindVolatileSync(
   const source = ctx as VolatileEventSource
   source.on?.('loader/volatile-update', (paths) => {
     const keys = paths.map((path) => path[0]).filter((key): key is string => typeof key === 'string')
+    if (keys.some((key) => ANTIGRAVITY_SYNC_KEYS.has(key))) {
+      controller.antigravity?.syncLiveSettings()
+    }
     if (!keys.some((key) => VISIBILITY_SYNC_KEYS.has(key))) return
     if (keys.some((key) => key === 'roots' || key === 'baseURL')) controller.invalidateUsageCache()
     // Deferred: this event fires inside the Settings save's `configEditor.edit`, which still
@@ -158,11 +196,12 @@ export function bindVolatileSync(
 
 export function apply(ctx: Context, rawConfig: ThirdPartyPluginConfig = {}): ThirdPartyController {
   const controller = createController(ctx as unknown as HostContextLike, rawConfig)
+  controller.antigravity?.mount(ctx)
 
   // Initial background sync so pre-configured `hiddenModels` / `roots` apply on startup
   // (deferred so profile boot and `llm-pi-ai` activation settle first).
   controller.scheduleVolatileSync(1_000, 'startup')
-  ctx.effect?.(() => () => controller.dispose(), 'starapi: volatile sync timer')
+  ctx.effect?.(() => () => controller.disposeAsync(), 'starapi: lifecycle teardown')
 
   // Live response to `.volatile()` setting mutations from `SettingsCard`.
   bindVolatileSync(ctx as unknown as VolatileEventSource, controller)

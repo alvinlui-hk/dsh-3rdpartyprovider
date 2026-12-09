@@ -2,6 +2,73 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.2.0 — unreleased
+
+Integrates **Google Antigravity (ACP)** into **3rdPartyProvider** (adapted from
+`AlaIchhe/dsh-antigravity-acp` v1.3.13, itself based on `KouzakiUmi/dsh-antigravity-acp`, MIT License).
+Unlike the five relay/subscription groups, Antigravity is a **native `LlmAdapter`** (Option B): it does
+not write `llm-pi-ai` routes, and instead registers the `antigravity-acp` provider directly while
+managing the official `agy acp` stdio process, a per-conversation loopback MCP tool bridge, and
+`session/resume`. Tool execution, approval and sandboxing stay entirely inside DSH.
+
+### Added
+
+- **Dedicated 4th settings tab `Antigravity`.** Multi-account management (local system login plus
+  isolated accounts), one-click switching, re-login, confirmed deletion, official `agy` CLI detection
+  and one-click install, headless Google authorization (copyable auth URL plus pasted callback URL or
+  code), Refresh Token import, and per-account plan/family quota bars with reset countdowns.
+- **Native Antigravity ACP engine (`src/antigravity/`).** Per-account shared long-lived ACP process,
+  truly concurrent per-conversation MCP bridge scopes, ACP 1.5+ `category === 'model'` /
+  `thought_level` observation, per-model tier isolation (Hydrogen/Neon `xhigh` never leaks to
+  Carbon/Claude), catalog shrink self-healing, `sessions.json` (format v3) cross-process resume,
+  inactivity-based prompt timeouts, and OTel `/v1/traces` usage calibration.
+- **Seamless inheritance.** Provider ID stays `antigravity-acp`, accounts stay in
+  `~/.antigravity-acp-accounts` (deliberately outside `$DSH_HOME` to avoid Windows Low-integrity/MIC
+  denials), and the cache stays in `$DSH_HOME/cache/antigravity-acp/`. Existing sign-ins, model
+  catalog, thinking tiers and conversation mappings are reused with no re-login and no broken chats.
+- **Unified `hiddenModels` with an `antigravity-acp/` prefix.** Antigravity shares the same
+  `hiddenModels` list as the relay groups, but keys are prefixed so hiding
+  `starapi-claude/claude-opus-5-5` never hides `antigravity-acp/claude-opus-5-5`. Toggles apply
+  immediately through `syncVisibility` (emits `llm/models-updated`), not only `loader/volatile-update`.
+- **Antigravity models in the Models tab and QuickTest.** Antigravity models appear in the same
+  searchable list with context window and thinking tiers, carry a per-group sync status line, and can
+  be verified with the built-in `pong` QuickTest. QuickTest resolves the model's own `defaultEffort`
+  when no tier is chosen (avoiding `AGY_EFFORT_UNSUPPORTED`) and rejects tiers the model never declared.
+- **Antigravity composer quota pill.** When an `antigravity-acp` model is active, the pill shows the
+  matched family's tightest remaining percentage with 5h/weekly mini bars; the popover lists every
+  quota group. It follows the active account and obeys `usagePillEnabled` / `usagePollMinutes`.
+- **`antigravity` settings block** (`proxyUrl`, `agyCliPath`, `resumeSessions`, `cancelGraceMs`,
+  `idleRecycleMs`, plus static `extraArgs` / timeout fields) edited in **Connection & Advanced**,
+  alongside an Antigravity CLI conversation-storage card (usage stats, compact idle, prune >30 days).
+- **12 `starapi/agy*` RPCs** over the existing `remote.starapi` gateway (accounts, login/callback/RT
+  import, CLI install, models, quota, storage stats/maintenance). DSH's Typert registry allows one
+  registration per package face, so these are merged into `remote.starapi` rather than opening a
+  second `remote.antigravity` namespace.
+- Tests: 19 files, 200 tests (3 real-`agy`-CLI tests skipped unless explicitly enabled).
+
+### Fixed
+
+- **`DUPLICATE_ADAPTER` no longer takes the plugin down.** If the standalone
+  `dsh-bundle-antigravity-acp` bundle is still active, `ctx.llm.registerAdapter` throws. That is now
+  caught: the other five groups and the settings card keep working, and the Antigravity tab plus the
+  Models sync line explain that the old plugin must be disabled/removed and DSH restarted.
+- **Target-platform PATH delimiter.** `buildSubprocessEnv` joined `PATH` with the *host* delimiter, so
+  a POSIX-targeted environment built on Windows used `;` and broke `agy` lookup. It now uses the
+  delimiter of the requested target platform.
+
+### Notes
+
+- Upstream compliance red lines are preserved: quota comes only from the official
+  `agy --output-format json --print /usage`; the plugin never calls Google HTTP APIs directly, never
+  ships a first-party `client_secret`, never fingerprints or rewrites DSH system-prompt wording, and
+  refuses ACP `fs`/`terminal`/unknown permission requests (keeping only the narrow read-only
+  `media_*` image exception). Verification links are whitelisted to
+  `https://accounts.google.com/v3/signin/continue?...` pointing at the official Gemini auth success URL.
+- Multi-account and Refresh Token import are for migrating **your own** accounts only — do not share,
+  pool or resell quota (Google Antigravity ToS §6).
+- Disable or remove the standalone `dsh-bundle-antigravity-acp` bundle after upgrading, then restart
+  DSH, so only one plugin owns the `antigravity-acp` route.
+
 ## 2.1.0 — 2026-12-09
 
 Integrates **Grok (xAI SuperGrok / X Premium subscription)** into **3rdPartyProvider** (adapted from

@@ -1,6 +1,7 @@
 /**
- * Live relay balance pill rendered beside the DSH conversation composer (`conversation.input.right`)
- * whenever a StarAPI or RC model is selected, with a body-portaled detail popover.
+ * Live relay balance & subscription quota pill rendered beside the DSH conversation composer
+ * (`conversation.input.right`) whenever a StarAPI, RC, Grok xAI, or Google Antigravity ACP
+ * model is selected, with a body-portaled detail popover.
  */
 import React from 'react'
 import {
@@ -12,10 +13,20 @@ import {
 } from 'dsh-provider-ui'
 import type { Tone } from 'dsh-provider-ui'
 import {
+  AGY_PROVIDER_ID,
   GROUP_META,
   groupForProviderId,
 } from '../shared/rpc-contract.js'
-import type { UsageSnapshot } from '../shared/rpc-contract.js'
+import type { QuotaSnapshot, UsageSnapshot } from '../shared/rpc-contract.js'
+import {
+  AgyQuotaDetails,
+  bucketPercentage,
+  groupedQuotas,
+  mergeQuotaUpdate,
+  modelDisplayGroup,
+  resolveQuotaGroupForModel,
+  windowLabel,
+} from './agy-quota-shared.js'
 import {
   formatBalance,
   formatErrorText,
@@ -65,6 +76,7 @@ export function ThirdPartyUsagePill({
   const sepIdx = routeKey.indexOf('\0')
   const providerId = sepIdx >= 0 ? routeKey.slice(0, sepIdx) || undefined : undefined
   const modelId = sepIdx >= 0 ? routeKey.slice(sepIdx + 1) || undefined : undefined
+  const isAgy = providerId === AGY_PROVIDER_ID
   const activeGroup = groupForProviderId(providerId)
   const activeMeta = activeGroup ? GROUP_META[activeGroup] : undefined
   const gateway = activeMeta?.gateway
@@ -74,6 +86,9 @@ export function ThirdPartyUsagePill({
 
   const [data, setData] = React.useState<UsageSnapshot | null>(() =>
     gateway ? api.getCachedGatewayUsage(gateway) : null,
+  )
+  const [agyData, setAgyData] = React.useState<QuotaSnapshot | null>(
+    () => api.agyGetCachedCurrentQuota?.() ?? null,
   )
   const [refreshing, setRefreshing] = React.useState(false)
   const loadRef = React.useRef<((force: boolean) => Promise<void>) | undefined>(undefined)
@@ -155,6 +170,162 @@ export function ThirdPartyUsagePill({
       }
     }
   }, [api, gateway, activeGroup, pillCfg.enabled, pillCfg.pollMinutes])
+
+  // v2.2.0: Antigravity ACP family quota polling & account-switch subscription
+  React.useEffect(() => {
+    if (!isAgy || !pillCfg.enabled || !api.agyReadCurrentQuota) return undefined
+    let alive = true
+    let lastAttemptAt = 0
+    let loadSeq = 0
+
+    const cached = api.agyGetCachedCurrentQuota?.() ?? null
+    if (cached) setAgyData(cached)
+
+    const load = async (force: boolean) => {
+      if (!api.agyReadCurrentQuota) return
+      const seq = ++loadSeq
+      lastAttemptAt = Date.now()
+      if (alive && force) setRefreshing(true)
+      try {
+        const value = await api.agyReadCurrentQuota({ force })
+        if (alive && seq === loadSeq) setAgyData((prev) => mergeQuotaUpdate(prev, value))
+      } catch (error) {
+        if (alive && seq === loadSeq) {
+          const failure: QuotaSnapshot = {
+            status: 'error',
+            updatedAt: new Date().toISOString(),
+            groups: [],
+            error: {
+              code: 'request-failed',
+              message: error instanceof Error ? error.message : String(error),
+            },
+          }
+          setAgyData((prev) => mergeQuotaUpdate(prev, failure))
+        }
+      } finally {
+        if (alive && force && seq === loadSeq) setRefreshing(false)
+      }
+    }
+
+    const isHidden = (): boolean => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+    loadRef.current = load
+    void load(false)
+
+    const offQuota = api.agySubscribeCurrentQuota?.((next) => {
+      if (alive) setAgyData(next)
+    })
+    const offAccount = api.agySubscribeAccountChanged?.(() => {
+      loadSeq += 1
+      if (alive) {
+        setRefreshing(false)
+        setAgyData(api.agyGetCachedCurrentQuota?.() ?? null)
+      }
+      void load(false)
+    })
+
+    const pollMs = pillCfg.pollMinutes > 0 ? pillCfg.pollMinutes * 60_000 : 0
+    const timer =
+      pollMs > 0
+        ? setInterval(() => {
+            if (!isHidden()) void load(false)
+          }, pollMs)
+        : undefined
+
+    const onVisibility = () => {
+      if (pollMs > 0 && !isHidden() && Date.now() - lastAttemptAt >= pollMs) {
+        void load(false)
+      }
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+
+    return () => {
+      alive = false
+      loadRef.current = undefined
+      offQuota?.()
+      offAccount?.()
+      if (timer !== undefined) clearInterval(timer)
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    }
+  }, [api, isAgy, pillCfg.enabled, pillCfg.pollMinutes])
+
+  if (isAgy) {
+    if (!pillCfg.enabled || !api.agyReadCurrentQuota) return null
+    const groups = groupedQuotas(agyData, t)
+    const activeModel = modelId ?? agyData?.requestedModel
+    const matched = resolveQuotaGroupForModel(groups, activeModel)
+    const group = matched?.group
+    const buckets = group?.buckets ?? []
+    const usable = buckets.filter((b) => !b.disabled && bucketPercentage(b) !== undefined)
+    const worst = usable.length > 0 ? Math.min(...usable.map((b) => bucketPercentage(b)!)) : undefined
+    const failed = agyData?.status === 'error'
+    const familyName =
+      group?.name
+      ?? (activeModel
+        ? modelDisplayGroup(activeModel, t('agy.quota.windowDefault')).name
+        : t('agy.quota.windowDefault'))
+    const value = failed
+      ? t('agy.quota.readFailed')
+      : !agyData
+        ? t('agy.quota.reading')
+        : !group
+          ? t('agy.quota.unknown')
+          : worst === undefined
+            ? (buckets.some((b) => b.disabled) ? t('agy.quota.disabled') : t('agy.quota.unknown'))
+            : `${Math.round(worst)}%`
+    const tone: Tone = failed ? 'error' : resolveQuotaTone(worst)
+    const fallbackSuffix = matched?.matchKind === 'family-fallback' ? ` (${t('agy.quota.fallbackHint')})` : ''
+    const ariaLabel = failed
+      ? `${familyName} ${t('agy.quota.readFailed')}${agyData?.error?.message ? `：${agyData.error.message}` : ''}`
+      : `${familyName}${fallbackSuffix} ${value}${
+          buckets.length
+            ? ` · ${buckets
+                .map(
+                  (b) =>
+                    `${windowLabel(b, t)} ${
+                      b.disabled
+                        ? t('agy.quota.disabled')
+                        : bucketPercentage(b) === undefined
+                          ? t('agy.quota.unknown')
+                          : `${Math.round(bucketPercentage(b)!)}%`
+                    }`,
+                )
+                .join(' · ')}`
+            : ''
+        }`
+
+    return (
+      <ComposerQuotaPill
+        className="thirdparty-usage-pill"
+        label={familyName}
+        value={value}
+        ariaLabel={ariaLabel}
+        title={ariaLabel}
+        tone={tone}
+        miniBars={buckets.map((bucket) => ({
+          pct: bucketPercentage(bucket),
+          disabled: bucket.disabled,
+          label: `${familyName} ${windowLabel(bucket, t)}${t('agy.quota.remainingSuffix')}`,
+        }))}
+        popoverTitle={
+          agyData?.plan ? `${t('agy.accounts.planPrefix')}${agyData.plan}` : t('agy.quota.popoverTitle')
+        }
+        popoverAriaLabel={t('agy.quota.popoverTitle')}
+        onRefresh={() => {
+          void loadRef.current?.(true)
+        }}
+        refreshing={refreshing}
+        refreshLabel={t('agy.quota.refresh')}
+        refreshingLabel={t('agy.accounts.refreshing')}
+        closeLabel={t('agy.quota.close')}
+      >
+        <AgyQuotaDetails data={agyData} t={t} />
+      </ComposerQuotaPill>
+    )
+  }
 
   if (!activeGroup || !activeMeta || !pillCfg.enabled) return null
 

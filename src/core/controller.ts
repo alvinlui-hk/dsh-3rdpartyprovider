@@ -3,11 +3,13 @@
  * `hiddenModels` filtering, gateway-deduplicated `/v1/usage` caching, and `testModel` calls.
  */
 import {
+  AGY_PROVIDER_ID,
   canonicalHiddenModels,
   GROUP_IDS,
   GROUP_META,
   modelHideKey,
 } from '../shared/rpc-contract.js'
+import type { AntigravityHostController } from '../antigravity/host.js'
 import type {
   AllStatesResult,
   ConnectReportView,
@@ -95,6 +97,7 @@ export interface ControllerOptions {
   catalog: CatalogStore
   config: ThirdPartyHostConfig
   fetchImpl?: typeof fetch
+  antigravity?: AntigravityHostController
 }
 
 interface GrokAttemptState {
@@ -110,6 +113,7 @@ export class ThirdPartyController {
   private readonly _catalog: CatalogStore
   private readonly _config: ThirdPartyHostConfig
   private readonly _fetchImpl: typeof fetch
+  private readonly _antigravity: AntigravityHostController | undefined
   private readonly _jobs: Record<GroupId, GroupJobView> = {
     claude: idleJob(),
     codex: idleJob(),
@@ -130,6 +134,11 @@ export class ThirdPartyController {
     this._catalog = options.catalog
     this._config = options.config
     this._fetchImpl = options.fetchImpl ?? fetch
+    this._antigravity = options.antigravity
+  }
+
+  get antigravity(): AntigravityHostController | undefined {
+    return this._antigravity
   }
 
   private resolveRoot(family: FamilyDefinition): string {
@@ -621,6 +630,7 @@ export class ThirdPartyController {
       clearTimeout(this._syncTimer)
       this._syncTimer = undefined
     }
+    this._antigravity?.syncLiveSettings()
     await this.syncVolatileConfig('rpc')
     return this.getAllStates()
   }
@@ -634,6 +644,18 @@ export class ThirdPartyController {
     } catch {
       /* already settled */
     }
+    void this._antigravity?.dispose().catch(() => undefined)
+  }
+
+  async disposeAsync(): Promise<void> {
+    if (this._syncTimer !== undefined) clearTimeout(this._syncTimer)
+    this._syncTimer = undefined
+    try {
+      this._grokAttempt?.controller.abort()
+    } catch {
+      /* already settled */
+    }
+    await this._antigravity?.dispose()
   }
 
   invalidateUsageCache(gateway?: GatewayId): void {
@@ -832,6 +854,15 @@ export class ThirdPartyController {
   }
 
   async testModel(req: TestModelRequest): Promise<TestModelResult> {
+    if (req.group === AGY_PROVIDER_ID) {
+      if (!this._antigravity) {
+        throw new StarapiError('LLM_UNAVAILABLE', 'the antigravity-acp host is not mounted')
+      }
+      return this._antigravity.testModel({
+        model: req.model,
+        ...(req.effort !== undefined ? { effort: req.effort } : {}),
+      })
+    }
     const family = FAMILIES[req.group]
     const llm = this._ctx.get?.('llm') as LlmServiceLike | undefined
     if (llm === undefined) {

@@ -633,6 +633,18 @@ describe('v2.0.0 new features: hiddenModels, CatalogStore persistence, ProviderB
       'testModel',
       'startGrokSignIn',
       'cancelGrokSignIn',
+      'agyReadQuota',
+      'agyListModels',
+      'agyListAccounts',
+      'agyStartAccountLogin',
+      'agyImportAccountRefreshToken',
+      'agySubmitAccountCallback',
+      'agyCancelAccountLogin',
+      'agyActivateAccount',
+      'agyRemoveAccount',
+      'agyInstallCli',
+      'agyGetStorageStats',
+      'agyMaintainStorage',
     ])
     expect(parseGroupRequest({ group: 'rc-codex' })).toEqual({ group: 'rc-codex' })
     expect(() => parseGroupRequest({ group: 'unknown' })).toThrow(TypeError)

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "3rdPartyProvider for DSH",
-    "description": "一站式管理第三方模型中轉與訂閱服務：去「設定 → 3rdPartyProvider」貼上 API Key 或用 SuperGrok / X Premium 登入 xAI，自動偵測／同步模型與思考級別、按需開關顯示模型，並喺對話輸入框旁即時查看餘額或訂閱用量。支援 StarAPI Claude、StarAPI Codex、RC Claude、RC Codex 同 Grok（xAI）。"
+    "description": "一站式管理第三方模型中轉與訂閱服務：去「設定 → 3rdPartyProvider」貼上 API Key、用 SuperGrok / X Premium 登入 xAI，或喺 Antigravity 分頁管理 Google Antigravity（ACP）多帳號，自動偵測／同步模型與思考級別、按需開關顯示模型，並喺對話輸入框旁即時查看餘額或訂閱用量。支援 StarAPI Claude、StarAPI Codex、RC Claude、RC Codex、Grok（xAI）同 Google Antigravity（ACP）。"
   }
 }

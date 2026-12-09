@@ -1,8 +1,8 @@
 {
   "name": "@alvinlui-hk/dsh-starapi",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "displayName": "3rdPartyProvider",
-  "description": "3rdPartyProvider for DSH: dedicated settings page, model visibility toggles, and composer balance/quota pill for third-party model relays and subscriptions (StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, and Grok xAI).",
+  "description": "3rdPartyProvider for DSH: dedicated settings page, model visibility toggles, and composer balance/quota pill for third-party model relays and subscriptions (StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, Grok xAI, and Google Antigravity ACP).",
   "license": "MIT",
   "type": "module",
   "icon": "./icon.svg",
@@ -21,6 +21,10 @@
     "grok",
     "xai",
     "supergrok",
+    "antigravity",
+    "acp",
+    "agent-client-protocol",
+    "gemini",
     "llm",
     "model-provider"
   ],
@@ -75,13 +79,21 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.4 <5",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0-0",
+    "@deepseek-ai/dsh-subprocess": ">=0.2.2-rc.1 <0.3.0-0",
     "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.1 <0.3.0-0"
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "^3.19.0"
+    "@agentclientprotocol/sdk": "1.4.0",
+    "@deepseek-ai/schemastery": "^3.19.0",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "undici": "8.12.2"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
+    "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subprocess": "0.2.2-rc.5",
     "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
     "@types/node": "^22.19.0",
     "@types/react": "^18.3.0",

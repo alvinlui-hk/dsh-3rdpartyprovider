@@ -1,16 +1,25 @@
 # 3rdPartyProvider for DSH
 
-喺 DeepSeek Harness（DSH）一站式管理四個第三方中轉（relay）供應商同 **Grok（xAI 訂閱）**：**StarAPI Claude**、**StarAPI Codex（GPT）**、**RC Claude**、**RC Codex（GPT）**（RC 即係 `api.site`）以及 **Grok（SuperGrok / X Premium 設備碼 OAuth 免 API Key 登入）**。裝好之後喺 **設定 → 3rdPartyProvider** 貼入對應分組嘅 API Key 或用 xAI 訂閱登入，插件會自動偵測／同步帳號可用模型與思考級別、支援隨時開關顯示／隱藏模型，並喺對話輸入框旁即時顯示中轉站餘額或 Grok 訂閱用量百分比。
+喺 DeepSeek Harness（DSH）一站式管理四個第三方中轉（relay）供應商、**Grok（xAI 訂閱）** 同 **Google Antigravity（ACP）**：**StarAPI Claude**、**StarAPI Codex（GPT）**、**RC Claude**、**RC Codex（GPT）**（RC 即係 `api.site`）、**Grok（SuperGrok / X Premium 設備碼 OAuth 免 API Key 登入）**，以及經官方 `agy acp` 接入嘅 **Google Antigravity**（多帳號、原生思考檔位、家族額度）。裝好之後喺 **設定 → 3rdPartyProvider** 貼入對應分組嘅 API Key、用 xAI 訂閱登入，或者喺 **Antigravity** 分頁管理 Google 帳號，插件會自動偵測／同步帳號可用模型與思考級別、支援隨時開關顯示／隱藏模型，並喺對話輸入框旁即時顯示中轉站餘額、Grok 訂閱用量或 Antigravity 家族額度百分比。
 
-非官方插件，同 StarAPI、RightAPI（api.site）、xAI、OpenAI、Anthropic、DeepSeek 冇關係。Grok（xAI 訂閱）整合部分改編自開源項目 [`TuDouPn/dsh-grok-xai`](https://github.com/TuDouPn/dsh-grok-xai)（MIT License）。README 下面有作者提供、含推薦碼嘅中轉供應商註冊連結；按供應商計劃條款，使用推薦連結可能令作者獲得推薦獎勵。
+非官方插件，同 StarAPI、RightAPI（api.site）、xAI、Google、OpenAI、Anthropic、DeepSeek 冇關係。Grok（xAI 訂閱）整合部分改編自開源項目 [`TuDouPn/dsh-grok-xai`](https://github.com/TuDouPn/dsh-grok-xai)（MIT License）；Antigravity（ACP）整合部分改編自 [`AlaIchhe/dsh-antigravity-acp`](https://github.com/AlaIchhe/dsh-antigravity-acp) v1.3.13（基於 [`KouzakiUmi/dsh-antigravity-acp`](https://github.com/KouzakiUmi/dsh-antigravity-acp)，MIT License）。README 下面有作者提供、含推薦碼嘅中轉供應商註冊連結；按供應商計劃條款，使用推薦連結可能令作者獲得推薦獎勵。
 
 > **v2.0 新升級亮點**
 >
-> - **獨立設定頁（`設定 → 3rdPartyProvider`）**：採用 [`dsh-provider-ui`](https://github.com/AlaIchhe/dsh-provider-ui) 統一介面規範，分設 **供應商與 Key**、**模型**、**連接與高級** 三個分頁，自動跟隨 DSH 淺色／深色／第三方主題。
+> - **獨立設定頁（`設定 → 3rdPartyProvider`）**：採用 [`dsh-provider-ui`](https://github.com/AlaIchhe/dsh-provider-ui) 統一介面規範，分設 **供應商與 Key**、**Antigravity**、**模型**、**連接與高級** 四個分頁，自動跟隨 DSH 淺色／深色／第三方主題。
 > - **模型搜尋與顯示／隱藏開關（`hiddenModels`）**：喺「模型」分頁即時搜尋、按供應商分組、逐個開關模型或一鍵全選／全不選，唔使手動刪改設定；內置快速 `pong` 實測調用卡。
 > - **對話輸入框旁「餘額藥丸」**：揀中 `starapi-*` 或 `rc-*` 模型時，輸入框旁自動顯示中轉站餘額，點擊彈出 Popover 睇今日請求數、今日 Token 同共用錢包提示（同中轉站兩組共用緩存零重複請求，亦可喺進階頁關閉）。
 > - **可視化熱更新進階設定 + 強類型 Typert RPC**：直接喺介面改鏡像域名（`roots`）、藥丸刷新間隔與探測逾時，儲存即生效，唔使手改 `cordis.patch.yml` 或重啟 DSH；前後端統一走 `remote.starapi` 強類型 RPC。
 > - **無痛升級**：package 名 `@alvinlui-hk/dsh-starapi`、插件 ID `starapi`、四個供應商 ID（`starapi-claude`、`starapi-codex`、`rc-claude`、`rc-codex`）同本機憑證庫 Key 名全部保留，舊版升級後現有對話同已存 Key 唔使重貼。
+>
+> **v2.2 新增：Google Antigravity（ACP）**
+>
+> - **獨立 `Antigravity` 分頁**：本機系統帳號＋多隔離帳號一鍵切換、重新登入、確認刪除；官方 `agy` CLI 偵測與一鍵安裝；無頭主機可複製授權連結再貼回調網址／授權碼，亦支援 Refresh Token 匯入；每個帳號顯示套餐與各家族 5 小時／每週額度條及重置倒數。
+> - **原生 ACP 引擎（唔經 `llm-pi-ai`）**：直接註冊 `antigravity-acp` 供應商，按帳號共享常駐 `agy acp` 進程，每個對話獨立 MCP 工具橋真正並發；工具審批、執行與沙箱全部留喺 DSH。支援 `session/resume` 跨重啟接返舊對話。
+> - **無縫繼承**：供應商 ID 保持 `antigravity-acp`、帳號目錄保持 `~/.antigravity-acp-accounts`、緩存保持 `$DSH_HOME/cache/antigravity-acp/`，原有登入、模型目錄、思考檔位同會話映射直接沿用，唔使重新登入。
+> - **統一 `hiddenModels`（加 `antigravity-acp/` 前綴）**：同中轉組共用一份隱藏清單但加前綴隔離，隱藏 `starapi-claude/claude-opus-5-5` 唔會連帶隱藏 Antigravity 同名模型；開關即時生效，並可喺「模型」分頁用快速 `pong` 實測。
+> - **升級後請停用獨立版 `dsh-bundle-antigravity-acp` 再重啟 DSH**，確保只有一個插件擁有 `antigravity-acp` 路由；若未停用，本插件會偵測到衝突並喺介面提示，其餘五組照常運作。
+> - **合規**：額度只經官方 `agy --output-format json --print /usage` 取得，插件零直連 Google HTTP、零自管 OAuth `client_secret`、零指紋對抗；多帳號與 RT 匯入僅限遷移**本人**帳號，請勿共用、池化或轉售額度（Google Antigravity ToS §6）。
 
 ## 供應商註冊邀請連結
 
@@ -80,30 +89,30 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@2.1.0
+@alvinlui-hk/dsh-starapi@2.2.0
 ```
 
 或者用 CLI：
 
 ```bash
-dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.1.0
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.2.0
 ```
 
-安裝後確認版本係 `2.1.0`，而且只有一個 `starapi` entry。
+安裝後確認版本係 `2.2.0`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
 
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
 
 ```text
-https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.1.0/alvinlui-hk-dsh-starapi-2.1.0.tgz
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.2.0/alvinlui-hk-dsh-starapi-2.2.0.tgz
 ```
 
 如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法三：用 DSH 入面嘅 Agent
 
-要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.1.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.1.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.2.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.2.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
 
 ### 方法四：由本地源碼構建安裝
 
@@ -139,9 +148,10 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 ## 使用
 
 1. **供應商與 Key**：去 **設定 → 3rdPartyProvider → 供應商與 Key**，喺中轉分組卡片貼上 API Key 並㩒 **連接並偵測**（如之前已存 Key 可直接㩒 **用已儲存嘅 Key 連接**）；或者喺 **Grok（xAI 訂閱）** 卡片㩒 **登入 SuperGrok / X Premium**，打開驗證頁輸入一次性代碼即可免 Key 登入並同步 xAI 實時模型、推理級別與價格（如果你之前裝過獨立版 `dsh-grok-xai`，請喺插件頁停用或移除舊插件，現有 `llm-pi-ai/xai` OAuth 登入同模型設定會自動無縫沿用，唔使重新登入）。如舊有手動設定有誤，卡片會提示原因並提供一鍵 **修復**；你自己加嘅 `displayName`、`headers` 之類嘅欄位會保留，其他供應商唔會郁。
-2. **模型開關與測試**：去 **模型** 分頁，可搜尋模型或點擊開關即時顯示／隱藏模型（`hiddenModels`），並用下方 **快速測試調用** 驗證路線與思考級別。隱藏一組全部模型會暫時移除該組路線，重新開返唔使再偵測。2.0.1 起，模型清單上面每個已連接嘅組都有一行同步狀態：灰色即係已同步；警告色即係有問題，例如「同步失敗」會附錯誤原文，「需要修復」即係嗰組未㩒 **修復** 之前，開關唔會生效。測試或者報問題時，請將呢幾行原文抄低。
-3. **對話餘額藥丸**：喺對話輸入框揀選 `StarAPI Claude`、`StarAPI Codex`、`RC Claude` 或 `RC Codex` 下嘅模型，輸入框旁會自動顯示中轉餘額藥丸，點擊可查看今日請求數與 Token 或手動刷新。
-4. **連接與高級**：如需改用鏡像域名（`roots`）、調整探測逾時、或開關餘額藥丸與刷新間隔，喺 **連接與高級** 分頁修改後㩒 **儲存高級設定** 即時生效。
+2. **Antigravity（ACP）**：去 **Antigravity** 分頁，直接用本機「主帳號（系統登入）」，或者㩒 **新增帳號登入** 完成 Google 授權（無頭主機可㩒 **複製授權連結**，喺瀏覽器完成後貼返回調網址／授權碼再㩒 **提交回調**；亦可用 **匯入 RT** 遷移本人帳號）。未偵測到官方 CLI 時㩒 **安裝官方 CLI**。多個帳號㩒 **切換使用** 即時生效，每張卡下面顯示套餐與各家族額度。升級後記得喺插件頁停用或移除獨立版 `dsh-bundle-antigravity-acp` 再重啟 DSH。
+3. **模型開關與測試**：去 **模型** 分頁，可搜尋模型或點擊開關即時顯示／隱藏模型（`hiddenModels`），並用下方 **快速測試調用** 驗證路線與思考級別（Antigravity 模型一樣揀得到）。隱藏一組全部模型會暫時移除該組路線，重新開返唔使再偵測。2.0.1 起，模型清單上面每個已連接嘅組都有一行同步狀態：灰色即係已同步；警告色即係有問題，例如「同步失敗」會附錯誤原文，「需要修復」即係嗰組未㩒 **修復** 之前，開關唔會生效。測試或者報問題時，請將呢幾行原文抄低。
+4. **對話餘額／額度藥丸**：喺對話輸入框揀選 `StarAPI Claude`、`StarAPI Codex`、`RC Claude` 或 `RC Codex` 下嘅模型，輸入框旁會自動顯示中轉餘額藥丸，點擊可查看今日請求數與 Token 或手動刷新；揀 Grok 模型顯示訂閱用量；揀 Antigravity 模型則顯示該家族最緊絀嘅剩餘額度與 5 小時／每週迷你進度條。
+5. **連接與高級**：如需改用鏡像域名（`roots`）、調整探測逾時、或開關餘額藥丸與刷新間隔，喺 **連接與高級** 分頁修改後㩒 **儲存高級設定** 即時生效。同一頁亦可設定 Antigravity 出網代理（`proxyUrl`）、官方 CLI 路徑（`agyCliPath`）、跨進程恢復會話、空閒回收與取消寬限時間，並查看／壓縮／清理 Antigravity CLI 會話磁碟儲存。
 
 卡片上其他掣：
 
@@ -160,6 +170,11 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 - **插件唔會自動改你嘅預設模型。** 如果你嘅 `agent-default-model` 指向一個已下架或者已隱藏嘅模型，要另外轉去一個用到嘅模型。
 - **上下文唔係中轉實測值。** Claude 按 pi-ai 目錄：4.5 代 200K，其餘 1M；Codex 用 272K fallback。
 - **RC 工具 `call_id` 限制**：`api.site` 只接受 1–64 個 `[a-zA-Z0-9_.:-]` 嘅 `call_id`；目前方案 A 沿用 DSH `llm-pi-ai`，暫未能喺插件層改寫工具 ID（架構已預留 `ProviderBackend` 擴展介面供日後獨立 Adapter 方案使用）。
+- **Antigravity 需要官方 `agy` CLI。** 生成鏈路只有一條：官方未修改嘅 `agy acp`（stdio）。搵唔到 CLI 就唔會有模型，可喺 Antigravity 分頁一鍵安裝，或者喺 **連接與高級** 指定 `agyCliPath`。
+- **Antigravity 思考檔位只係上游聲明嘅。** 只認 ACP 1.5+ 嘅 `category === 'model'` 同 `thought_level`；模型冇聲明嘅檔位唔會憑空出現（例如 Carbon 冇 `xhigh`），請求未聲明檔位會直接報 `AGY_EFFORT_UNSUPPORTED`。
+- **Antigravity 額度係官方 CLI 讀數，唔係直連 Google。** 只行 `agy --output-format json --print /usage`，單次冷啟約 6–7 秒，Host 側有 2 分鐘緩存；Google 要求二次驗證時會顯示官方白名單驗證連結。
+- **Antigravity 同一時間只可以一個插件擁有路由。** 若獨立版 `dsh-bundle-antigravity-acp` 仍然啟用，本插件會捕捉 `DUPLICATE_ADAPTER` 衝突、喺介面提示，其餘五組照常運作，但 Antigravity 要等你停用舊插件並重啟 DSH 先會由本插件接管。
+- **Antigravity 帳號目錄刻意放喺 `$DSH_HOME` 之外**（預設 `~/.antigravity-acp-accounts`）：Windows 上 DSH 會將整棵 `$DSH_HOME` 標成 Low 完整性，官方 ACP server 喺嗰度寫登入態會被 MIC 拒絕。
 
 ## 私隱與安全
 

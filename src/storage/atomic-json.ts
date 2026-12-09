@@ -2,9 +2,34 @@
  * Atomic JSON file persistence (`tmp` + `wx` + `rename` + cleanup) and cache directory resolution.
  */
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, open, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir as osHomedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+
+export async function writeAtomicText(filePath: string, content: string, mode = 0o600): Promise<void> {
+  const dir = dirname(filePath)
+  const temp = join(dir, `.${basename(filePath)}.${process.pid}.${randomUUID()}.tmp`)
+  let ownsTemp = false
+  try {
+    await mkdir(dir, { recursive: true })
+    const handle = await open(temp, 'wx', mode)
+    ownsTemp = true
+    try {
+      await handle.writeFile(content, 'utf8')
+    } finally {
+      await handle.close()
+    }
+    await rename(temp, filePath)
+    ownsTemp = false
+  } finally {
+    if (ownsTemp) await unlink(temp).catch(() => undefined)
+  }
+}
+
+export async function writeAtomicJson(filePath: string, payload: unknown, mode = 0o600): Promise<void> {
+  await writeAtomicText(filePath, `${JSON.stringify(payload, null, 2)}\n`, mode)
+}
 
 export function resolvePluginCacheDir(
   env: Readonly<Record<string, string | undefined>> = process.env,
