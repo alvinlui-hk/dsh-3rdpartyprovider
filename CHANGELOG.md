@@ -2,6 +2,48 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.4.1 — 2026-12-10
+
+New models on the three built-in coding-plan providers used to come back from a scan as a bare
+`{ id }` — no context window, no output cap, no thinking levels — because DSH's bundled pi-ai
+catalogue does not list them. This release fills those in automatically.
+
+### Added
+
+- **"Fill specs for N model(s)"** on each built-in provider card, and specs are applied to rows a
+  scan appends. Covers context window, max output, text/image input and the thinking-level ladder.
+- Specs are resolved from **[models.dev](https://models.dev)** (a public, daily-updated catalogue),
+  read in the background with a 24h disk cache and shipped with a bundled snapshot for offline
+  installs. Only the three plan providers are cached. New models need no plugin release as soon as
+  models.dev documents them.
+- **Measured exceptions** for the few rows a live probe proved wrong: Z.ai's `xhigh` is a real step
+  between `high` and `max` (reasoning tokens 18 / 25 / 40), and MiniMax's `minimal` really thinks
+  although the vendor lists only five levels.
+- `node scripts/update-model-specs.mjs` refreshes the bundled snapshot.
+- Tests: 24 files, 315 tests (+45), including every cache/fallback path of the spec source.
+
+### Changed
+
+- **Thinking-level pickers list only levels that behave differently**, not every value an API
+  accepts. Several vendors return 200 for anything and silently map it to a neighbouring level, so
+  a longer ladder offered choices that did nothing. This follows models.dev's convention.
+- The hand-maintained spec tables are gone; `families.ts` is 170 lines shorter.
+
+### Fixed
+
+- **Off-plan pruning now really clears the list** (also shipped in 2.4.0's tag): the catalog kept
+  pruned rows because `hydrateFromProfile` deliberately retains hidden ones, and once the route was
+  already correct the allow-list was empty, so the leftovers could never be cleared. Pruning now
+  spans catalog ∪ profile and forgets the rows.
+
+### Compatibility
+
+- **A row you have edited is never changed** — not its caps and not an effort list it already
+  declares, however sparse. Spec filling only touches bare `{ id }` rows (full spec) and rows that
+  have metadata but no effort list (ladder only).
+- `specFillPending` on a group state can now be `undefined` while models.dev is still loading;
+  clients should show no button rather than treat it as `0`.
+
 ## 2.4.0 — 2026-12-09
 
 Merges **`@alvinlui-hk/dsh-coding-plan-usage` v1.1.1** into this plugin, so coding-plan quota lives

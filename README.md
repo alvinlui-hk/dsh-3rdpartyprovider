@@ -89,30 +89,30 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@2.4.0
+@alvinlui-hk/dsh-starapi@2.4.1
 ```
 
 或者用 CLI：
 
 ```bash
-dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.4.0
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.4.1
 ```
 
-安裝後確認版本係 `2.4.0`，而且只有一個 `starapi` entry。
+安裝後確認版本係 `2.4.1`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
 
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
 
 ```text
-https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.4.0/alvinlui-hk-dsh-starapi-2.4.0.tgz
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.4.1/alvinlui-hk-dsh-starapi-2.4.1.tgz
 ```
 
 如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法三：用 DSH 入面嘅 Agent
 
-要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.4.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.4.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.4.1` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.4.1、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
 
 ### 方法四：由本地源碼構建安裝
 
@@ -137,7 +137,22 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 - **2.0.0 起**：索引來源係 npm（`"source": { "type": "npm" }`），因為 Git 倉庫唔包含構建好嘅 `dist/`。
 - **1.3.x**：索引版本以 Git commit 固定喺對應 tag 嘅 commit，無需 npm package。
 
+## 內置供應商嘅模型規格點樣嚟
+
+Qwen Token Plan、Z.ai、MiniMax 三個內置供應商嘅新模型（`qwen4-max`、`MiniMax-M4`、`glm-5.4` 等）喺 DSH 內置嘅 pi-ai 目錄入面冇資料，所以掃描出嚟嘅新 row 只有 ID，冇上下文、輸出上限同思考級別。插件而家自動補返，優先次序係：
+
+1. **你自己改過嘅 entry 永遠唔郁。** 只要一個 row 有任何你填過嘅字段，插件就唔會改佢嘅上下文、輸出上限或者已有嘅思考級別。
+2. **實測例外**：我哋用真實 plan 發請求證明過社群資料唔準嘅幾行，例如 Z.ai 嘅 `xhigh` 同 MiniMax 嘅 `minimal`。
+3. **[models.dev](https://models.dev)**：公開、每日更新嘅模型目錄。插件喺背景讀取，disk cache 24 小時，並隨插件附一份快照，離線都用得。
+4. 以上都冇資料嘅模型，保持淨 ID，**唔會估**。
+
+思考級別揀單只列出**效果真係唔同**嘅級別，唔係 API 肯收嘅全部值 —— 好多廠商乜值都回 200，然後靜靜雞映射去隔籬一格。
+
+「**補齊 N 個模型嘅規格**」掣要先㩒先會寫入設定，掃描本身唔會改已有嘅 row。掣喺 models.dev 載入完成後先會出現（通常一兩秒）。
+
 ## 驗證紀錄
+
+**v2.4.1（Windows 開發機，2026-12-10）**：模型規格改為由 [models.dev](https://models.dev) 自動解析，唔再逐個模型人手填表。實測確認：第一次 `getAllStates()` 喺 source 冷啟動時 **1 ms** 返到（唔會等網絡），背景載入後先出現「補齊規格」掣；真實 models.dev fetch 成功，disk cache 只存三個 provider（幾 KB）。寫測試期間捉到兩個自己嘅 bug（ladder 順序、非 object JSON 回應被當成功）。`npm run check`：24 檔、315 通過、3 跳過。
 
 **v2.4.0（Windows 開發機，2026-12-09）**：合併 `@alvinlui-hk/dsh-coding-plan-usage` v1.1.1。三張內置供應商卡下面加咗「訂閱額度」面板，對話框加咗額度藥丸。實測確認三個 provider 都即時顯示額度 —— **Qwen cookie 由舊記錄自動讀到，無縫迁移，唔使重新登入**。之後停用咗舊插件（`include:coding-plan-usage` → `enabled: false`，依賴保留可回滾）。`npm run check`：23 檔、270 通過、3 跳過。
 

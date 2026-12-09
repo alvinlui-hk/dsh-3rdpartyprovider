@@ -33,6 +33,15 @@ Update this file whenever an upstream change is merged **or** explicitly reviewe
 Deliberate deviation from that source: the sign-in browser runs under `ctx.subprocess` and is stopped
 by aborting its spawn signal, instead of `child_process.spawn` + `taskkill`/`pkill` tree scans.
 
+### Data sources (not code)
+
+| Source | Used for | How it is consumed | If it breaks |
+|---|---|---|---|
+| [`models.dev`](https://models.dev) (`https://models.dev/api.json`) | Model capability specs for the three built-in coding-plan providers (context, output cap, modalities, effort levels) — `src/core/model-specs.ts` | Read in the background at runtime (24h disk cache holding only our three providers), with a bundled snapshot (`src/core/models-dev-snapshot.ts`, refreshed by `node scripts/update-model-specs.mjs`) as the offline fallback. Rows a live probe disproved are overridden in `SPEC_EXCEPTIONS`. | Degrades, never fails: stale cache → bundled snapshot → bare `{ id }` rows. No code is executed from it. |
+
+Things worth re-checking when models.dev changes: the provider ids we read (`alibaba-token-plan`,
+`zai-coding-plan`, `minimax`), and the `reasoning_options[].values` shape. Both are pinned by tests.
+
 Secondary (not merged directly, watch only if the fork stalls):
 [`KouzakiUmi/dsh-antigravity-acp`](https://github.com/KouzakiUmi/dsh-antigravity-acp) — original
 upstream of the AlaIchhe fork.

@@ -1,8 +1,8 @@
 {
   "name": "@alvinlui-hk/dsh-starapi",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "displayName": "3rdPartyProvider",
-  "description": "3rdPartyProvider for DSH: dedicated settings page, model visibility toggles, and composer balance/quota pill for third-party model relays and subscriptions (StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, Grok xAI, and Google Antigravity ACP).",
+  "description": "3rdPartyProvider for DSH: dedicated settings page, model visibility toggles, and composer balance/quota pill for third-party model relays and subscriptions (StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, Grok xAI, Google Antigravity ACP, and the Qwen Token Plan / Z.ai / MiniMax coding plans with live model scanning, auto-filled model specs and quota).",
   "license": "MIT",
   "type": "module",
   "icon": "./icon.svg",
