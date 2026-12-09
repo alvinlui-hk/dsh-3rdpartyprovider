@@ -24,6 +24,15 @@ Update this file whenever an upstream change is merged **or** explicitly reviewe
 | 2.2.1 | Grok `5bef5a8` (in `33a5cc2..97b8b86`) | Refresh exchange moved inside the credential lock; effort preservation (extended with a list-payload fallback); forward-compatible output-cap / `input_modalities` parsing | Upstream `logic.js` module split, `withLastGood` stale-usage hint, usage TTL 60s→5min, client feature badges / default-model label |
 | 2.2.1 | Antigravity `c439650` (v1.3.14) | `catalog-store.ts` cold-start CLI union (`#hasDiskCache`, `#initialCliUnionDone`, `shrinkDetected`) | Offloaded-media allow-list (#13), managed minimal CustomAgent, `adapter.ts` −749 split into `session-lifecycle.ts` / `turn-registry.ts`, and the related `permission.ts` / `turn-runner.ts` / `transcript.ts` / `binary.ts` / `acp-runtime.ts` changes |
 
+### Own plugin merged in full
+
+| Our release | Source | Notes |
+|---|---|---|
+| 2.4.0 | `@alvinlui-hk/dsh-coding-plan-usage` v1.1.1 — local working tree at `C:\Users\alvin\dsh-plugins\dsh-coding-plan-usage` (commit `cd09f9f` **plus uncommitted work**) | Ported to `src/core/plans.ts`, `src/core/qwen-login.ts`, `src/core/plan-controller.ts`, `src/client/settings/PlanQuotaPanel.tsx`. **The GitHub/npm 1.1.1 does NOT contain the Model setup helper** (328 uncommitted lines in `client.js`); that helper was superseded by our own plan-aware scanning in 2.3.0, so it was not ported. The standalone plugin is disabled in the dev profile; its dependency is retained for rollback. |
+
+Deliberate deviation from that source: the sign-in browser runs under `ctx.subprocess` and is stopped
+by aborting its spawn signal, instead of `child_process.spawn` + `taskkill`/`pkill` tree scans.
+
 Secondary (not merged directly, watch only if the fork stalls):
 [`KouzakiUmi/dsh-antigravity-acp`](https://github.com/KouzakiUmi/dsh-antigravity-acp) — original
 upstream of the AlaIchhe fork.

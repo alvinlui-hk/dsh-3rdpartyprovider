@@ -89,30 +89,30 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@2.3.0
+@alvinlui-hk/dsh-starapi@2.4.0
 ```
 
 或者用 CLI：
 
 ```bash
-dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.3.0
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.4.0
 ```
 
-安裝後確認版本係 `2.3.0`，而且只有一個 `starapi` entry。
+安裝後確認版本係 `2.4.0`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
 
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
 
 ```text
-https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.3.0/alvinlui-hk-dsh-starapi-2.3.0.tgz
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.4.0/alvinlui-hk-dsh-starapi-2.4.0.tgz
 ```
 
 如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法三：用 DSH 入面嘅 Agent
 
-要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.3.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.3.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.4.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.4.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
 
 ### 方法四：由本地源碼構建安裝
 
@@ -138,6 +138,10 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 - **1.3.x**：索引版本以 Git commit 固定喺對應 tag 嘅 commit，無需 npm package。
 
 ## 驗證紀錄
+
+**v2.4.0（Windows 開發機，2026-12-09）**：合併 `@alvinlui-hk/dsh-coding-plan-usage` v1.1.1。三張內置供應商卡下面加咗「訂閱額度」面板，對話框加咗額度藥丸。實測確認三個 provider 都即時顯示額度 —— **Qwen cookie 由舊記錄自動讀到，無縫迁移，唔使重新登入**。之後停用咗舊插件（`include:coding-plan-usage` → `enabled: false`，依賴保留可回滾）。`npm run check`：23 檔、270 通過、3 跳過。
+
+移植時刻意改動：登入瀏覽器改用 `ctx.subprocess` 並以 abort signal 停止，取代上游嘅 `child_process.spawn` + `taskkill`/`pkill` 進程樹掃描，避免誤殺無關瀏覽器。
 
 **v2.3.0（Windows 開發機，2026-12-09）**：新增管理三個 **DSH 內置 catalog 供應商**（`qwen-token-plan`、`zai`、`minimax`）。DSH 自己嘅模型發現對內置路由只回傳安裝時 bundled 嘅 catalog，唔會查 endpoint，所以 `qwen4-max`、`MiniMax-M4`、`glm-5.4` 一直睇唔到。實測證實三個 endpoint **都有** live 清單（Qwen 24、Z.ai 13、MiniMax 10），插件於是用 DSH 已存嘅 key 直接查。
 

@@ -2,6 +2,54 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.4.0 — 2026-12-09
+
+Merges **`@alvinlui-hk/dsh-coding-plan-usage` v1.1.1** into this plugin, so coding-plan quota lives
+next to the providers it belongs to. The standalone plugin can be disabled; its dependency is kept
+so it can be re-enabled at any time.
+
+### Added
+
+- **Quota panel on each built-in provider card** (Qwen Token Plan / Z.ai GLM Coding Plan / MiniMax
+  Coding Plan): usage bars with reset times and used/total counts, plus Z.ai web-search allowance and
+  Qwen subscription days remaining.
+- **Composer quota pill** for those three providers, so plan usage is visible while chatting. The host
+  adapts the plan payload into the shared `UsageSnapshot`, so no client-side special case was needed
+  beyond rendering.
+- **Qwen browser sign-in**: a dedicated Edge/Chrome window (never the user's everyday browser) reads
+  only `qwencloud.com` cookies and closes afterwards. A manual cookie paste fallback is kept.
+- Five RPCs on the existing `remote.starapi` face: `planUsage`, `planSignIn`, `planSignOut`,
+  `planLogin`, `planCancel`. No second Typert namespace.
+- Tests: 23 files, 270 tests — including all 15 upstream parser cases ported verbatim, so the merged
+  behaviour is provably identical (MiniMax's `usage_count`-holds-remaining quirk, Z.ai
+  percentage-only limits, the nested Qwen Zelda envelope).
+
+### Changed
+
+- **The browser is launched through DSH's `ctx.subprocess`** and stopped by aborting its spawn signal,
+  replacing upstream's raw `child_process.spawn` plus `taskkill`/`pkill` process-tree scans. This keeps
+  the launch under host supervision and removes any chance of killing an unrelated browser.
+- Quota reads are cached for 60s but **failures are never cached**, so a retry can succeed immediately.
+
+### Compatibility
+
+- Credential addresses are unchanged (`coding-plan-usage/qwen-session`, `coding-plan-usage/zai-key`,
+  `coding-plan-usage/minimax-key`), and the legacy `qwen-plan-usage/session` is still read. Z.ai and
+  MiniMax prefer DSH's own `ZAI_API_KEY` / `MINIMAX_API_KEY`. **An existing install is picked up
+  without re-login** — verified live on the dev box, where all three cards showed quota immediately
+  after the merge.
+
+### Security (unchanged from upstream, now covered by tests)
+
+- The CDP endpoint listens on `127.0.0.1` only, and `--remote-allow-origins` is pinned to an
+  unreachable origin: a browser page always sends `Origin` and is refused, while Node's WebSocket
+  sends none and is accepted. This also blocks DNS rebinding.
+- Only cookies whose domain contains `qwencloud.com` / `qianwenai.com` are collected; the first
+  occurrence of each name wins and malformed entries are skipped.
+- API keys, bearer tokens and `sec_token` values are redacted from every message; nothing but numbers,
+  plan labels and status codes reaches the page.
+- These are **undocumented vendor console APIs** and may change without notice.
+
 ## 2.3.0 — 2026-12-09
 
 Manages three **built-in DSH catalog providers** — `qwen-token-plan`, `zai`, `minimax` — so newly
