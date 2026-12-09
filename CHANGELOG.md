@@ -2,7 +2,7 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
-## 2.3.0 — unreleased
+## 2.3.0 — 2026-12-09
 
 Manages three **built-in DSH catalog providers** — `qwen-token-plan`, `zai`, `minimax` — so newly
 released models finally reach the picker.
