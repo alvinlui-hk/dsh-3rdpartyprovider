@@ -15,7 +15,7 @@ import {
   planCatalogModels,
   scanCatalogModels,
 } from '../src/core/catalog-providers.js'
-import { buildProviderProfile, FAMILIES } from '../src/core/families.js'
+import { buildProviderProfile, FAMILIES, rootFor } from '../src/core/families.js'
 import type { StoredProviderProfile } from '../src/core/families.js'
 import { createController } from '../src/index.js'
 import type { HostContextLike } from '../src/core/backend.js'
@@ -83,6 +83,19 @@ describe('catalog endpoint wiring', () => {
     expect(mmHeaders['x-api-key']).toBe('K')
     expect(mmHeaders['anthropic-version']).toBe('2023-06-01')
     expect(mmHeaders.authorization).toBeUndefined()
+  })
+
+  it('keeps the /v1 path of built-in endpoints (relay normalization would 404 Qwen)', () => {
+    // Regression: rootFor() used normalizeBaseURL(), which strips a trailing /v1.
+    expect(rootFor(FAMILIES['qwen-plan'])).toBe(
+      'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+    )
+    expect(catalogModelsUrl(FAMILIES['qwen-plan'], rootFor(FAMILIES['qwen-plan']))).toMatch(/\/compatible-mode\/v1\/models$/)
+    expect(rootFor(FAMILIES.zai)).toBe('https://api.z.ai/api/coding/paas/v4')
+    expect(rootFor(FAMILIES.minimax)).toBe('https://api.minimax.io/anthropic')
+    // A trailing slash is still trimmed, and an explicit override is honoured verbatim.
+    expect(rootFor(FAMILIES['qwen-plan'], { roots: { 'qwen-plan': 'https://mirror.example/compatible-mode/v1/' } }))
+      .toBe('https://mirror.example/compatible-mode/v1')
   })
 
   it('parses openai data[], models[] and bare-array shapes', () => {

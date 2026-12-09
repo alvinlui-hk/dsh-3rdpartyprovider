@@ -4,7 +4,7 @@
  */
 import type { GatewayId, GroupId, ModelPricingView, ProviderId } from '../shared/rpc-contract.js'
 import type { ThirdPartyHostConfig } from '../settings.js'
-import { normalizeBaseURL } from './errors.js'
+import { normalizeBaseURL, StarapiError } from './errors.js'
 
 export const OUTPUT_CAPS = [128_000, 64_000, 32_000] as const
 export const FALLBACK_OUTPUT_CAP = 64_000
@@ -644,6 +644,23 @@ export function buildProviderProfile(
 
 /** Resolve effective relay root URL for one family from live plugin config. */
 export function rootFor(family: FamilyDefinition, config?: ThirdPartyHostConfig): string {
+  // Built-in catalog endpoints are authored by pi-ai and must keep their exact path.
+  // `normalizeBaseURL` strips a trailing `/v1` (a relay convention), which would turn Qwen's
+  // `…/compatible-mode/v1` into `…/compatible-mode` and make the model list 404.
+  if (family.authKind === 'catalog-key') {
+    const raw = config?.roots?.[family.id]
+    const chosen = typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : family.defaultRoot
+    let url: URL
+    try {
+      url = new URL(chosen)
+    } catch {
+      throw new StarapiError('BAD_BASE_URL', `baseURL "${chosen}" is not a URL`)
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      throw new StarapiError('BAD_BASE_URL', 'baseURL must be http(s)')
+    }
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+  }
   const override = config?.roots?.[family.id]
   if (typeof override === 'string' && override.trim().length > 0) return normalizeBaseURL(override)
   if (family.gateway === 'starapi' && typeof config?.baseURL === 'string' && config.baseURL.trim().length > 0) {
