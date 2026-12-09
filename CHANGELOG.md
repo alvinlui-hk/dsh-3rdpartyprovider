@@ -26,9 +26,20 @@ plugin now queries them directly with the key DSH already holds.
 - **Live discovery** with per-provider non-chat filtering (Qwen image/video/audio/TTS/ASR and the
   `auto` / `decision-model` / `happywan` router entries; Z.ai CogView/CogVideo/embedding; MiniMax
   speech/voice/video).
+- **Plan-aware filtering.** The `/models` endpoints advertise the whole public catalogue, not what
+  your subscription includes — that is why a naive scan produced 13 Z.ai rows and 10 MiniMax rows.
+  Scans now intersect with each plan's official support list: Qwen Token Plan (14 chat models),
+  Z.ai GLM Coding Plan (`glm-5.4`, `glm-5.3`, `glm-5.3-flash` only), MiniMax M Plan (`MiniMax-M4`,
+  `MiniMax-M3.1-Flash` only). Sources are recorded next to `PLAN_SUPPORTED_MODELS`.
+- **Explicit off-plan pruning.** Each card shows how many configured models are outside the plan and
+  offers a *Remove N off-plan model(s)* action. It names every model in a confirmation prompt and
+  removes only those IDs; every other model and all profile settings stay byte-for-byte intact.
+  A scan itself still never removes anything.
+- MiniMax families retired on 2026-11-18 are additionally blacklisted, so they cannot re-enter even
+  if a plan list changes.
 - Models join the existing **Models** tab, `hiddenModels` toggles (`qwen-token-plan/…`, `zai/…`,
   `minimax/…`) and **QuickTest**.
-- Tests: 21 files, 233 tests.
+- Tests: 21 files, 237 tests.
 
 ### Safety
 
@@ -46,6 +57,17 @@ plugin now queries them directly with the key DSH already holds.
 - Built-in endpoint paths keep their `/v1` segment. `rootFor()` used the relay-oriented
   `normalizeBaseURL()`, which strips a trailing `/v1`; that turned Qwen's `…/compatible-mode/v1`
   into `…/compatible-mode` and made its model list return HTTP 404.
+
+### Verified against vendor documentation (2026-12-09)
+
+- **Qwen4-Max** — context 1,000,000; max output 131,072 (262,144 in thinking mode); input text/image/video;
+  `reasoning_effort` accepts `low`/`high`/`xhigh` with `minimal→low`, `medium→high`, `max→xhigh`.
+  The existing hand-tuned route entry already matched this exactly and was left unchanged.
+- **GLM-5.4** — context 1M; max output 131,072; `reasoning_effort` accepts `low`/`high`/`max`; thinking
+  is forced (cannot be disabled); input includes image. The route's `input: ['text']` was corrected to
+  `['text','image']`; every other field was already right.
+- **MiniMax-M4 / M3.1-Flash** — context 1,000,000; effort `low`/`medium`/`high`/`xhigh`/`max` (default max);
+  thinking cannot be turned off. **M3** has no effort knob and is not part of M Plan.
 
 ## 2.2.1 — 2026-12-09
 
