@@ -554,8 +554,8 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
     managedBaseUrl: () => undefined,
     compat: undefined,
     defaultLevels: ['low', 'medium', 'high'],
-    isModel: (id) => /^minimax-m/i.test(id) && !MINIMAX_NON_CHAT.test(id),
-    isListedNonChat: (id) => MINIMAX_NON_CHAT.test(id),
+    isModel: (id) => /^minimax-m/i.test(id) && !MINIMAX_NON_CHAT.test(id) && !MINIMAX_RETIRED.has(id),
+    isListedNonChat: (id) => MINIMAX_NON_CHAT.test(id) || MINIMAX_RETIRED.has(id),
     probeKind: 'codex',
     entry: buildCodexEntry,
     repairReasons: catalogRepairReasons,
@@ -568,6 +568,22 @@ export const QWEN_NON_CHAT = /image|video|wan\d|tts|asr|realtime|audio|embed|rer
 export const ZAI_NON_CHAT = /cogview|cogvideo|embedding|charGLM|emo/i
 /** MiniMax non-chat families. */
 export const MINIMAX_NON_CHAT = /speech|voice|video|image|embedding|abab.*-chat-?audio/i
+/**
+ * MiniMax families retired on 2026-11-18 per the official model list
+ * (https://platform.minimax.io/docs/faq/models). `/v1/models` still advertises them, and M Plan /
+ * Token Plan requests are silently routed to M3.1-Flash, so a scan must not present them as new
+ * choices. Existing configured entries are left alone — the append-only rule still holds.
+ */
+export const MINIMAX_RETIRED: ReadonlySet<string> = new Set([
+  'MiniMax-M2.7',
+  'MiniMax-M2.7-highspeed',
+  'MiniMax-M2.5',
+  'MiniMax-M2.5-highspeed',
+  'MiniMax-M2.1',
+  'MiniMax-M2.1-highspeed',
+  'MiniMax-M2',
+  'M2-her',
+])
 /** Router/meta entries returned by the Qwen list that are not selectable chat models. */
 export const CATALOG_ROUTER_IDS: ReadonlySet<string> = new Set(['auto', 'decision-model', 'happywan'])
 

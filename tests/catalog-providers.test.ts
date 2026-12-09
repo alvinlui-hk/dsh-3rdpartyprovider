@@ -120,11 +120,15 @@ describe('live scan filters non-chat models', () => {
     }
   })
 
-  it('surfaces MiniMax-M4 and glm-5.4', async () => {
+  it('surfaces MiniMax-M4 and glm-5.4, and skips the families retired on 2026-11-18', async () => {
     const mm = await scanCatalogModels(FAMILIES.minimax, FAMILIES.minimax.defaultRoot, 'K',
       (async () => jsonResponse(MINIMAX_LIVE)) as unknown as typeof fetch)
-    expect(mm.ids[0]).toBe('MiniMax-M4')
-    expect(mm.ids).toContain('MiniMax-M3.1-Flash')
+    expect(mm.ids).toEqual(['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'])
+    // The endpoint still advertises these, but the official model list marks them retired.
+    for (const retired of ['MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.5', 'MiniMax-M2.1', 'MiniMax-M2']) {
+      expect(mm.ids).not.toContain(retired)
+      expect(mm.skipped).toContain(retired)
+    }
 
     const zai = await scanCatalogModels(FAMILIES.zai, FAMILIES.zai.defaultRoot, 'K',
       (async () => jsonResponse(ZAI_LIVE)) as unknown as typeof fetch)
