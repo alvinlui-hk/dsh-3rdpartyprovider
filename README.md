@@ -145,7 +145,13 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 
 **前綴隔離實測（開發機，三組同名 `claude-opus-5-5`）**：只隱藏 StarAPI Claude 嗰個之後，`hiddenModels` 冇出現 `rc-claude/claude-opus-5-5` 或 `antigravity-acp/claude-opus-5-5`；還原後 28 個鍵同基線完全一致，兩條 relay route 仍保留該模型。
 
-**未逐項驗證（如實記錄）**：重開後四組狀態行原文、額度藥丸 Popover 內容、「已掛載原生 ACP 路由」原文、進階頁 Antigravity 五個欄位值都未抄錄（功能已由檔案證據同 QuickTest 證實）。ROG 冇同名模型所以前綴隔離改由開發機補測；Grok 登入喺 ROG 標 N/A。`$DSH_HOME/cache/antigravity-acp/sessions.json` 喺只跑 QuickTest 時唔會生成 —— 屬預期：QuickTest 冇傳 `sessionId`，冇會話映射可寫；而進階頁「已保存會話」統計讀嘅係官方 `agy conversations list`，係另一個儲存。清空 root 後 `roots.claude` 會寫成 `""` 而非刪鍵，`baseURL` 已正確還原，只係外觀差異。
+**未逐項驗證（如實記錄）**：**Antigravity 對話輸入框額度藥丸喺三部機都未抄到原文**（邏輯已有自動化 UI 測試覆蓋，但 live UI 未確認）；Mac 重啟後模型分頁狀態行、Mac Grok 登入狀態、ROG 額度藥丸 Popover 內容同進階頁欄位值亦未抄錄。ROG 冇同名模型所以前綴隔離改由開發機補測；Grok 登入喺 ROG 標 N/A。`$DSH_HOME/cache/antigravity-acp/sessions.json` 喺只跑 QuickTest 時唔會生成 —— 屬預期：QuickTest 冇傳 `sessionId`，冇會話映射可寫；而進階頁「已保存會話」統計讀嘅係官方 `agy conversations list`，係另一個儲存。清空 root 後 `roots.claude` 會寫成 `""` 而非刪鍵，`baseURL` 已正確還原，只係外觀差異。
+
+**v2.2.0（Apple Silicon Mac，macOS 27.2，2026-12-09）**：由 `2.0.0` 升級到 `2.2.0`，DSH `0.2.2-rc.5`，npm shasum 核對一致。**2.0.0 喺 Mac 嘅失敗點已解決**：隱藏 `claude-opus-4-8` 後 `starapi-claude` route 即時移除該模型、隱藏鍵返回；改為顯示時 route 即時加入。狀態行原文包括「StarAPI Claude · 已同步到模型選擇器」同「Google Antigravity（ACP） · 已掛載原生 ACP 路由（顯示 1 / 共 1 個）」。Antigravity：帳號已登入（Google AI Pro · Trial）、額度顯示正常、QuickTest 回 `pong`（5223 ms）、ACP server 由 `/Users/cplui/.local/bin/agy` 啟動（PID 13689）、隱藏鍵正確寫成 `antigravity-acp/gemini-4-hydrogen` 並在還原後消失。`antigravity-acp` 唔會出現喺 `llm-pi-ai.providers`（原生 adapter，屬設計）。兩次完全重啟後版本 2.2.0、`fiberPhase: active`、隱藏模型同正式 baseURL 全部保留。
+
+**byte 數漂移已查證（唔係插件問題）**：Mac 報告記錄切換後 byte 數冇回到基線（8008 → 7000 → 6665），但 route 同隱藏鍵語意正確。開發機對測試前備份做整檔 diff，證明 hiddenModels 開關一輪係 **byte-neutral**：唯一差異係 `disabled: false` 一行，由 `plugin_manager` 啟用插件時 DSH 自己寫入（+18 bytes）。ROG 亦精確回到基線 10621。所以 Mac 嘅漂移來自報告已記錄嘅同期使用者操作（測試連線令憑證改變、`rc-claude` route 4→2、新增 6 個 `xai/` 隱藏鍵），唔係同步路徑改寫檔案。
+
+**安裝注意（DSH 工具層，非本插件）**：Mac 首次 `install_bundle` 曾回 `a registry must be an http(s) URL: `（空 registry），明確帶 `https://registry.npmjs.org/` 重試即成功。另外獨立版 bundle 嘅正確名稱係 `dsh-bundle-antigravity-acp`（唔係 `@deepseek-ai/...`）。Mac 本身早已冇將佢列入啟用 bundles，所以停用回 `changed: false`，UI 亦無衝突提示。
 
 **v2.0.0（Windows，2026-12-08）**：DSH `0.2.2-rc.5`，profile 以 `link:` 指向本 repo。`npm run check`（Host + Client 雙 typecheck、build、vitest）44 個測試全部通過，`dist/client.js` 冇 `node:*` import。實機確認：四組連接／模型偵測完成；喺「模型」分頁隱藏 23 個模型、重啟 DSH 後，對話模型選單只剩低揀選咗嘅模型（四組分別 2／2／4／2 個），profile 由插件自動同步寫入。
 
