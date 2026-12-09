@@ -89,30 +89,30 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@2.2.0
+@alvinlui-hk/dsh-starapi@2.3.0
 ```
 
 或者用 CLI：
 
 ```bash
-dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.2.0
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.3.0
 ```
 
-安裝後確認版本係 `2.2.0`，而且只有一個 `starapi` entry。
+安裝後確認版本係 `2.3.0`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
 
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
 
 ```text
-https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.2.0/alvinlui-hk-dsh-starapi-2.2.0.tgz
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.3.0/alvinlui-hk-dsh-starapi-2.3.0.tgz
 ```
 
 如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法三：用 DSH 入面嘅 Agent
 
-要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.2.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.2.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.3.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.3.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
 
 ### 方法四：由本地源碼構建安裝
 
@@ -138,6 +138,12 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 - **1.3.x**：索引版本以 Git commit 固定喺對應 tag 嘅 commit，無需 npm package。
 
 ## 驗證紀錄
+
+**v2.3.0（Windows 開發機，2026-12-09）**：新增管理三個 **DSH 內置 catalog 供應商**（`qwen-token-plan`、`zai`、`minimax`）。DSH 自己嘅模型發現對內置路由只回傳安裝時 bundled 嘅 catalog，唔會查 endpoint，所以 `qwen4-max`、`MiniMax-M4`、`glm-5.4` 一直睇唔到。實測證實三個 endpoint **都有** live 清單（Qwen 24、Z.ai 13、MiniMax 10），插件於是用 DSH 已存嘅 key 直接查。
+
+實機結果：三張卡掃描全部成功，Qwen 新增 7 個（含 `qwen3.7-max`、`deepseek-v4.1-flash-1017`、`glm-5.4`）、Z.ai 新增 10 個 GLM、MiniMax 新增 7 個（含 **`MiniMax-M4`**）。**掃描前後設定檔 diff 係 24 行新增、0 行刪除或修改** —— 手調嘅 `qwen4-max`（`thinkingFormat: qwen` 同六檔 reasoningEfforts）同 `glm-5.4`（`thinkingFormat: zai`、`maxTokensField`）位元組不變。`npm run check`：21 檔、233 通過、3 跳過。
+
+過程中修正一個真 bug：`rootFor()` 沿用中轉站導向嘅 `normalizeBaseURL()`，會剝走結尾 `/v1`，令 Qwen `…/compatible-mode/v1` 變成 `…/compatible-mode`，模型清單回 HTTP 404。已改為保留內置 endpoint 完整路徑並加回歸測試。
 
 **v2.2.0（Windows 開發機 + ROG_STRIX_18，2026-12-09）**：DSH `0.2.2-rc.5`；開發機 Node `v24.18.0`（`link:` 指向本 repo），ROG Node `v24.14.1`（由 npm 安裝 `2.0.1 → 2.2.0`）。源碼 `npm run check`：19 個測試檔、201 通過、3 跳過（跳過係需要真實 `agy` CLI 嘅測試）。npm tarball shasum `602f0d9a…35ed`（155 檔）同 ROG 下載核對一致；npm 包同 GitHub Release 附件只有 5 個文字檔嘅換行符差異，150 個 `dist/` 檔位元組相同。
 
