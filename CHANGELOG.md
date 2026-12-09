@@ -13,16 +13,28 @@ so it can be re-enabled at any time.
 - **Quota panel on each built-in provider card** (Qwen Token Plan / Z.ai GLM Coding Plan / MiniMax
   Coding Plan): usage bars with reset times and used/total counts, plus Z.ai web-search allowance and
   Qwen subscription days remaining.
-- **Composer quota pill** for those three providers, so plan usage is visible while chatting. The host
-  adapts the plan payload into the shared `UsageSnapshot`, so no client-side special case was needed
-  beyond rendering.
+- **Composer quota pill** for those three providers, rendered like the Antigravity pill: one mini bar
+  per quota window with the least-remaining window as the headline, and a popover with a progress bar,
+  used/total counts and reset time per window. MiniMax and Z.ai show **session (5h) + weekly**; Qwen
+  shows a single **monthly** bar (its individual plan has no 5-hour split) plus subscription days left.
+  The host adapts the plan payload into the shared `UsageSnapshot`.
 - **Qwen browser sign-in**: a dedicated Edge/Chrome window (never the user's everyday browser) reads
   only `qwencloud.com` cookies and closes afterwards. A manual cookie paste fallback is kept.
 - Five RPCs on the existing `remote.starapi` face: `planUsage`, `planSignIn`, `planSignOut`,
   `planLogin`, `planCancel`. No second Typert namespace.
-- Tests: 23 files, 270 tests — including all 15 upstream parser cases ported verbatim, so the merged
+- Tests: 23 files, 272 tests — including all 15 upstream parser cases ported verbatim, so the merged
   behaviour is provably identical (MiniMax's `usage_count`-holds-remaining quirk, Z.ai
   percentage-only limits, the nested Qwen Zelda envelope).
+
+### Fixed
+
+- **Off-plan pruning now really clears the list.** `hydrateFromProfile` deliberately retains hidden
+  catalog rows so they can be shown again, which meant a prune that only rewrote the route left the
+  rows in the catalog and the card kept offering to remove the same models. Worse, once the route was
+  already correct the allow-list (built from the profile alone) was empty, so prune returned early and
+  the leftovers could never be cleared. Pruning now spans **catalog ∪ profile**, forgets the rows via
+  `CatalogStore.removeModels()`, and only rewrites the route when it still contains a targeted row.
+  Both failure modes are covered by regression tests.
 
 ### Changed
 
