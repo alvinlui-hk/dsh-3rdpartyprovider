@@ -70,8 +70,9 @@ managing the official `agy acp` stdio process, a per-conversation loopback MCP t
 - Upstream compliance red lines are preserved: quota comes only from the official
   `agy --output-format json --print /usage`; the plugin never calls Google HTTP APIs directly, never
   ships a first-party `client_secret`, never fingerprints or rewrites DSH system-prompt wording, and
-  refuses ACP `fs`/`terminal`/unknown permission requests (keeping only the narrow read-only
-  `media_*` image exception). Verification links are whitelisted to
+  refuses **all** ACP `fs`/`terminal`/unknown permission requests. (Upstream 1.3.13 had no media
+  exception either; the narrow read-only `media_*` allow-list arrives in upstream 1.3.14 and is
+  tracked as pending in `docs/upstream-tracking.md`.) Verification links are whitelisted to
   `https://accounts.google.com/v3/signin/continue?...` pointing at the official Gemini auth success URL.
 - Multi-account and Refresh Token import are for migrating **your own** accounts only — do not share,
   pool or resell quota (Google Antigravity ToS §6).

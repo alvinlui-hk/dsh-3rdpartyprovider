@@ -52,6 +52,16 @@ Do not blindly overwrite these — they are deliberate fixes on our side:
 8. **Grok**: `resolveAuthorizationService` is `get()`-only; OAuth token refresh stays inside
    `credentials.modifyRecord`.
 
+## Port fidelity audit (2026-12-09)
+
+Every file under `src/antigravity/` was compared against upstream `a0fef23` after stripping comments,
+whitespace and CRLF. **24/30 files are code-identical.** The other 6 differ only by the deliberate
+deviations listed above (`agyLlmError()` wrapper, `LlmRequestPurposeMap`, target-platform PATH
+delimiter). **No porting omissions.** Re-run this audit after any merge.
+
+Note: `session/permission.ts` is code-identical to `a0fef23`, which confirms upstream 1.3.13 had
+**no** offloaded-media allow-list. We refuse all ACP `fs`/`terminal` permission requests.
+
 ## Pending review
 
 Recorded 2026-12-09 by the first upstream check. **Not yet merged.**
@@ -83,6 +93,24 @@ One commit: "托管最小 CustomAgent 裁剪、PreToolUse force_ask 双重锁死
 
 Upstream also extracted `logic.js` (+248) and `logic.test.js` (+164); useful as a reference for
 porting the fix and its regression cases into our TypeScript tests.
+
+## Analysis of the pending changes (2026-12-09, read from actual diffs)
+
+Priority order. "Collision" refers to the Local deviations list above.
+
+| # | Change | Class | Our status | Recommendation |
+|---|---|---|---|---|
+| 1 | Grok `5bef5a8` — refresh HTTP moved **inside** `modifyRecord` | **Bug (ours)** | `src/core/grok.ts` does the token POST **outside** the lock (fetch at ~L192, `modifyRecord` at ~L229). Two concurrent callers can both spend the rotating refresh token. | **Merge first.** Small, self-contained, no collision. |
+| 2 | Antigravity `catalog-store.ts` cold-start CLI union (`#hasDiskCache`, `#initialCliUnionDone`) | **Bug fix** | We only union CLI models when the ACP set is empty or shrink was detected; with a warm disk cache we never union. Likely why ROG/Mac showed only 1 model while the dev box had 8. | **Merge.** ~11 lines, standalone, no collision. |
+| 3 | Grok `logic.js` — `outputTokenLimit()` reads `max_completion_tokens` / `max_output_tokens` / `max_tokens`; `mergeModelRows` keeps previously known efforts; `inputModalities` from payload | **Feature/bug** | We never read an output limit, so Grok rows get `maxTokens: 0` and the field is omitted. We also drop efforts when a later sync returns less detail. | **Merge.** Fixes a visible gap; port into `src/core/grok.ts` + tests. |
+| 4 | Antigravity offloaded-media read-back (#13): `permission.ts` +114, `turn-runner.ts` +24, `transcript.ts` +10, adapter wiring | **New capability (security-sensitive)** | We refuse all native fs reads, so when agy offloads a tool image to `file://…/media_*` the model cannot read the pixels back. | **Merge with care.** Grants a narrow fs allowance (4 locks: same session, image delivered this turn, tool ∈ {read_file,view_file} + kind read, path regex + no `..` + realpath containment + all candidates canonical-equal). Needs adapter wiring. |
+| 5 | Antigravity managed minimal CustomAgent: new `runtime/custom-agent.ts`, `binary.ts` +17, `acp-runtime.ts` +19, `index.ts` +1 | **New feature** | Not present. Launch args unchanged. | **Optional.** Changes how `agy acp` launches (`--add-dir/--agent`); has graceful fallback. Test on one machine first. |
+| 6 | Antigravity `adapter.ts` −749 split into `session-lifecycle.ts` (504) + `turn-registry.ts` (210) | **Pure refactor** | Our adapter is the 1.3.13 shape. | **Defer** unless #4 needs it. Highest churn, collides with deviations 6 & 7. |
+| 7 | Grok client extras: usage TTL 60s→5min, `withLastGood` stale hint, feature badges, default-model label | **Polish** | Our usage cache is 60s; no stale hint. | **Optional**, low value vs. churn. |
+| 8 | Upstream docs / README / Mermaid | Docs | n/a | Ignore. |
+
+Suggested batching: **2.2.1 = #1 + #2 + #3** (all fixes, low risk, no refactor). Then decide on #4
+and #5 separately; #6 only if #4 forces it.
 
 ## How the periodic check works
 
