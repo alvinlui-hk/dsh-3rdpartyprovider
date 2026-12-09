@@ -14,9 +14,13 @@ import { PiAiProviderBackend } from './core/backend.js'
 import type { HostContextLike, ProviderBackend } from './core/backend.js'
 import { CatalogStore } from './core/catalog-store.js'
 import { ThirdPartyController } from './core/controller.js'
+import { MODELS_DEV_SNAPSHOT } from './core/models-dev-snapshot.js'
+import { ModelsDevSource } from './core/model-specs.js'
+import type { ModelSpecSource } from './core/model-specs.js'
 import { registerStarapiRemote, StarapiRemoteService } from './remote/service.js'
 import { Config, liveHostConfig } from './settings.js'
 import type { AntigravitySettingsConfig, ThirdPartyHostConfig, ThirdPartyPluginConfig } from './settings.js'
+import { join } from 'node:path'
 import { resolvePluginCacheDir } from './storage/atomic-json.js'
 
 export { Config, liveHostConfig } from './settings.js'
@@ -115,6 +119,8 @@ export interface ApplyRuntimeOptions {
   backend?: ProviderBackend
   /** Optional custom `fetch` implementation for tests. */
   fetchImpl?: typeof fetch
+  /** Optional model-spec source override for tests. */
+  specs?: ModelSpecSource
 }
 
 export function createController(
@@ -148,12 +154,22 @@ export function createController(
     ...(runtimeOptions.agyFindCli ? { findCli: runtimeOptions.agyFindCli } : {}),
   })
   antigravity.mount()
+  // Model specs: models.dev online (24h disk cache under the plugin cache dir), then the bundled
+  // snapshot. `cacheDir: null` in tests means "bundled snapshot only, no network, no disk".
+  const specs =
+    runtimeOptions.specs ??
+    new ModelsDevSource({
+      snapshot: MODELS_DEV_SNAPSHOT,
+      ...(cacheDir ? { cachePath: join(cacheDir, 'models-dev.json') } : { cachePath: null }),
+      ...(runtimeOptions.fetchImpl ? { fetchImpl: runtimeOptions.fetchImpl } : {}),
+    })
   return new ThirdPartyController({
     ctx,
     backend,
     catalog,
     config,
     antigravity,
+    specs,
     ...(runtimeOptions.fetchImpl ? { fetchImpl: runtimeOptions.fetchImpl } : {}),
   })
 }

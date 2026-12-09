@@ -39,7 +39,9 @@ import type { CatalogStore } from './catalog-store.js'
 import { normalizeKey, redact, StarapiError } from './errors.js'
 import { FAMILIES, rootFor } from './families.js'
 import type { BuiltModelEntry, FamilyDefinition, StoredModelLike } from './families.js'
-import { planCatalogModels, planSpecFill, scanCatalogModels, unsupportedConfiguredIds } from './catalog-providers.js'
+import { ModelsDevSource } from './model-specs.js'
+import type { ModelSpecSource } from './model-specs.js'
+import { countSpecFillNow, planCatalogModels, planSpecFill, scanCatalogModels, unsupportedConfiguredIds } from './catalog-providers.js'
 import { planSupports } from './families.js'
 import { PlanController } from './plan-controller.js'
 import {
@@ -105,6 +107,8 @@ export interface ControllerOptions {
   config: ThirdPartyHostConfig
   fetchImpl?: typeof fetch
   antigravity?: AntigravityHostController
+  /** Model capability specs; defaults to the models.dev-backed source. */
+  specs?: ModelSpecSource
 }
 
 interface GrokAttemptState {
@@ -121,6 +125,7 @@ export class ThirdPartyController {
   private readonly _config: ThirdPartyHostConfig
   private readonly _fetchImpl: typeof fetch
   private readonly _antigravity: AntigravityHostController | undefined
+  private readonly _specs: ModelSpecSource
   private readonly _jobs: Record<GroupId, GroupJobView> = {
     claude: idleJob(),
     codex: idleJob(),
@@ -145,6 +150,7 @@ export class ThirdPartyController {
     this._config = options.config
     this._fetchImpl = options.fetchImpl ?? fetch
     this._antigravity = options.antigravity
+    this._specs = options.specs ?? new ModelsDevSource({ cachePath: null })
   }
 
   get antigravity(): AntigravityHostController | undefined {
@@ -249,8 +255,12 @@ export class ThirdPartyController {
 
     const allHidden = configured && models.length > 0 && models.every((m) => m.hidden)
     const routeReady = allHidden ? true : await this._backend.isRouteReady(family, profile)
-    // Rows that are still bare AND have a vendor-verified spec waiting to be applied.
-    const specFillPending = planSpecFill(family, profile).filled.length
+    // Rows that are bare, or that have metadata but no thinking ladder, and that the spec source
+    // can describe. Counted from memory only: this runs on every state refresh and must never
+    // wait on a models.dev fetch (undefined = source still loading, the UI shows no button yet).
+    const specFillPending = family.authKind === 'catalog-key'
+      ? countSpecFillNow(family, profile, this._specs)
+      : 0
 
     return {
       group: family.id,
@@ -429,7 +439,7 @@ export class ThirdPartyController {
       update({ done: ids.length, total: ids.length })
 
       const liveProfile = this._backend.readProfile(family)
-      const plan = planCatalogModels(family, liveProfile, ids)
+      const plan = await planCatalogModels(family, liveProfile, ids, this._specs)
       if (plan.refusal) {
         throw new StarapiError(
           'CATALOG_UNSAFE',
@@ -667,8 +677,8 @@ export class ThirdPartyController {
     }
     if (this._jobs[group].running) throw new StarapiError('BUSY', 'a connect run is in progress')
     const profile = this._backend.readProfile(family)
-    const { value, filled } = planSpecFill(family, profile)
-    if (filled.length === 0) return this.getGroupState(group)
+    const { value, filled, effortFilled } = await planSpecFill(family, profile, this._specs)
+    if (filled.length === 0 && effortFilled.length === 0) return this.getGroupState(group)
 
     const hidden = this.hiddenSet()
     const visible = value.filter(
@@ -686,7 +696,7 @@ export class ThirdPartyController {
         profile,
       )
     }
-    this._ctx.logger?.info?.(`starapi: filled verified specs for ${filled.length} model(s) on ${family.providerId}`)
+    this._ctx.logger?.info?.(`starapi: filled specs for ${filled.length} model(s), effort ladders for ${effortFilled.length} on ${family.providerId}`)
     return this.getGroupState(group)
   }
 

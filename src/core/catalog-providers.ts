@@ -8,18 +8,14 @@
  * endpoints do expose a live list (verified 2026-12-09), so we query them directly with the key DSH
  * already holds — the same approach we use for the StarAPI / RC relays.
  *
- * Safety: discovery yields **IDs only**. We never invent context/output/reasoning metadata, and we
- * never rewrite a model object the user already tuned. New IDs are appended as bare `{ id }` so
- * pi-ai keeps resolving their native metadata from its own catalog.
+ * Safety: we never invent context/output/reasoning metadata and never rewrite a model object the
+ * user already tuned. New IDs get their spec from `./model-specs.ts` when it is known there, and are
+ * appended as bare `{ id }` otherwise, so pi-ai keeps resolving their native metadata by ID.
  */
 import { StarapiError } from './errors.js'
-import {
-  applyVerifiedEfforts,
-  applyVerifiedSpecs,
-  isBareModelEntry,
-  lacksEfforts,
-  planSupports,
-} from './families.js'
+import { applyEffortsToUnladdered, applySpecsToBare, isBareModelEntry, lacksEfforts, ModelsDevSource } from './model-specs.js'
+import type { ModelSpecSource, SpecGroupId } from './model-specs.js'
+import { planSupports } from './families.js'
 import type { FamilyDefinition, StoredModelLike, StoredProviderProfile } from './families.js'
 
 export const CATALOG_LIST_TIMEOUT_MS = 25_000
@@ -133,9 +129,9 @@ export function unsupportedConfiguredIds(
 }
 
 export interface CatalogMergePlan {
-  /** IDs that would be appended (bare `{ id }`, no guessed metadata). */
+  /** IDs that would be appended. */
   added: string[]
-  /** The full list to write: every existing object verbatim, then the new bare IDs. */
+  /** The full list to write: every existing object verbatim, then the new rows. */
   value: StoredModelLike[]
   /** Set when the profile is unsafe to touch; nothing is written in that case. */
   refusal?: 'model-overrides' | 'models-not-array'
@@ -146,13 +142,15 @@ export interface CatalogMergePlan {
  *
  * DSH treats a non-empty `models` list as a whole-catalog replacement, so the existing entries must
  * be carried over **verbatim** — they may hold hand-tuned `reasoningEfforts`, `compat`,
- * `contextWindow` or `maxTokens` that a scan must never overwrite.
+ * `contextWindow` or `maxTokens` that a scan must never overwrite. New IDs get their spec from the
+ * model-spec source when it knows them and stay bare `{ id }` when it does not (never guessed).
  */
-export function planCatalogModels(
+export async function planCatalogModels(
   family: FamilyDefinition,
   profile: StoredProviderProfile | undefined,
   scannedIds: readonly string[],
-): CatalogMergePlan {
+  specs: ModelSpecSource,
+): Promise<CatalogMergePlan> {
   const raw = profile?.models
   if (raw !== undefined && !Array.isArray(raw)) {
     return { added: [], value: [], refusal: 'models-not-array' }
@@ -172,49 +170,61 @@ export function planCatalogModels(
     added.push(id)
     appended.push({ id })
   }
-  // New rows get vendor-verified specs where we have them; otherwise they stay bare `{ id }`.
-  const withSpecs = applyVerifiedSpecs(family.id, appended)
+  const { models } = await applySpecsToBare(specs, family.id as SpecGroupId, appended)
   // Existing objects are passed through by reference so their bytes cannot change.
-  return { added, value: [...existing, ...withSpecs.models] }
+  return { added, value: [...existing, ...models] }
 }
 
 /**
- * Bring the route's rows up to what we can verify, in two non-overlapping cases:
+ * Bring the route's rows up to what the spec source can verify, in two non-overlapping cases:
  *
- * 1. a **bare `{ id }`** row gets its full verified spec (name, context, output cap, modalities,
- *    effort ladder);
- * 2. a row that already carries metadata but **no effort list** gets only the effort ladder added —
+ * 1. a **bare `{ id }`** row gets its full spec (name, context, output cap, modalities, ladder);
+ * 2. a row that already carries metadata but **no effort list** gets only the ladder added —
  *    every other field is the user's and stays as is.
  *
  * A row that already declares an effort list is never touched.
  */
-export function planSpecFill(
+export async function planSpecFill(
   family: FamilyDefinition,
   profile: StoredProviderProfile | undefined,
-): { value: StoredModelLike[]; filled: string[] } {
+  specs: ModelSpecSource,
+): Promise<{ value: StoredModelLike[]; filled: string[]; effortFilled: string[] }> {
   const raw = Array.isArray(profile?.models) ? profile!.models! : []
-  if (raw.length === 0) return { value: [...raw], filled: [] }
-  const bare = raw.filter((m) => isBareModelEntry(m))
-  const withoutEfforts = raw.filter((m) => !isBareModelEntry(m) && lacksEfforts(m))
-  if (bare.length === 0 && withoutEfforts.length === 0) return { value: [...raw], filled: [] }
+  if (raw.length === 0) return { value: [...raw], filled: [], effortFilled: [] }
+  const bare = await applySpecsToBare(specs, family.id as SpecGroupId, raw)
+  const effort = await applyEffortsToUnladdered(specs, family.id as SpecGroupId, bare.models)
+  return { value: effort.models, filled: bare.filled, effortFilled: effort.effortFilled }
+}
 
-  const specById = new Map<string, StoredModelLike>()
-  if (bare.length > 0) {
-    const { models, filled } = applyVerifiedSpecs(family.id, bare)
-    filled.forEach((id, i) => specById.set(id, models[i]!))
-  }
-  const effortById = new Map<string, StoredModelLike>()
-  if (withoutEfforts.length > 0) {
-    const { models, filled } = applyVerifiedEfforts(family.id, withoutEfforts)
-    filled.forEach((id, i) => effortById.set(id, models[i]!))
-  }
-  const filled = [...specById.keys(), ...effortById.keys()]
-  if (filled.length === 0) return { value: [...raw], filled: [] }
-
-  const value = raw.map((m) => {
+/**
+ * How many rows `planSpecFill` would change — without ever waiting for the spec source to load.
+ *
+ * The settings page calls this on every state refresh, so it must not block on a network fetch.
+ * Returns `undefined` while the source is still loading; the page then simply shows no count until
+ * the next refresh, instead of a wrong "nothing to fill".
+ */
+export function countSpecFillNow(
+  family: FamilyDefinition,
+  profile: StoredProviderProfile | undefined,
+  source: ModelSpecSource,
+): number | undefined {
+  if (!isModelsDevSource(source)) return undefined
+  source.warm()
+  if (!source.loaded) return undefined
+  const raw = Array.isArray(profile?.models) ? profile!.models! : []
+  if (raw.length === 0) return 0
+  let n = 0
+  for (const m of raw) {
     const id = typeof m?.id === 'string' ? m.id : undefined
-    if (!id) return m
-    return specById.get(id) ?? effortById.get(id) ?? m
-  })
-  return { value, filled }
+    if (!id) continue
+    const spec = source.specNow(family.id as SpecGroupId, id)
+    if (spec === 'not-loaded') return undefined
+    if (spec === undefined) continue
+    if (isBareModelEntry(m) || lacksEfforts(m)) n += 1
+  }
+  return n
+}
+
+function isModelsDevSource(source: ModelSpecSource): source is ModelsDevSource {
+  return source instanceof ModelsDevSource
 }

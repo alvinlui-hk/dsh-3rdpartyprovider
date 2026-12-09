@@ -5,6 +5,7 @@ import React from 'react'
 import { Button, DirtyBar, Notice, ProviderShell } from 'dsh-provider-ui'
 import {
   agyModelHideKey,
+  CATALOG_GROUP_IDS,
   canonicalHiddenModels,
   GROUP_IDS,
   matchSettingsNamespace,
@@ -229,6 +230,23 @@ export function ThirdPartySettingsCard({
     }, 1_000)
     return () => clearInterval(timer)
   }, [anyJobRunning, loadStates])
+
+  // The model-spec source (models.dev) loads in the background so opening settings never waits on
+  // it. A catalog group reports `specFillPending: undefined` until then; poll briefly until every
+  // group has answered, so the "fill specs" button appears once the data is in.
+  const specsLoading = CATALOG_GROUP_IDS.some((id) => groups[id]?.specFillPending === undefined)
+  React.useEffect(() => {
+    if (!specsLoading) return undefined
+    const started = Date.now()
+    const timer = setInterval(() => {
+      if (Date.now() - started > 20_000) {
+        clearInterval(timer)
+        return
+      }
+      void loadStates(false)
+    }, 500)
+    return () => clearInterval(timer)
+  }, [specsLoading, loadStates])
 
   const handleGroupUpdated = React.useCallback((next: GroupStateView) => {
     setGroups((prev) => ({ ...prev, [next.group]: next }))
