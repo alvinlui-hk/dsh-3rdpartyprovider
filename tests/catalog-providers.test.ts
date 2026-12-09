@@ -297,6 +297,29 @@ describe('plan allowlist and explicit pruning', () => {
     await h.controller.disposeAsync()
   })
 
+  it('forgets pruned models in the catalog so hydrateFromProfile cannot resurrect them', async () => {
+    // Regression: the route was pruned but the catalog kept the rows (hydrate deliberately retains
+    // hidden models), so the card kept offering to prune the same 8 models forever.
+    const h = harness({
+      minimax: {
+        apiKeyEnv: 'MINIMAX_API_KEY',
+        models: [{ id: 'MiniMax-M4' }, { id: 'MiniMax-M3' }, { id: 'MiniMax-M2.7' }],
+      },
+    }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
+
+    // Prime the catalog the same way a scan would.
+    await h.controller.startConnect('minimax')
+    await settle(h.controller, 'minimax')
+    expect((await h.controller.getGroupState('minimax')).models.map((m) => m.id)).toContain('MiniMax-M3')
+
+    await h.controller.pruneCatalogModels('minimax', ['MiniMax-M3', 'MiniMax-M2.7'])
+    const after = await h.controller.getGroupState('minimax')
+    expect(after.models.map((m) => m.id)).toEqual(['MiniMax-M4', 'MiniMax-M3.1-Flash'])
+    // And it stays gone on a later read (hydrate runs again).
+    expect((await h.controller.getGroupState('minimax')).models.map((m) => m.id)).toEqual(['MiniMax-M4', 'MiniMax-M3.1-Flash'])
+    await h.controller.disposeAsync()
+  })
+
   it('refuses to prune a model the plan actually supports', async () => {
     const h = harness({ minimax: { models: [{ id: 'MiniMax-M4' }] } }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
     await h.controller.pruneCatalogModels('minimax', ['MiniMax-M4'])

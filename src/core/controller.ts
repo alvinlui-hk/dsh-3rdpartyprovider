@@ -677,9 +677,14 @@ export class ThirdPartyController {
       (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
     )
     await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
+    // Drop them from the catalog too: hydrateFromProfile deliberately retains hidden models so they
+    // can be re-shown, which would otherwise resurrect the pruned rows in the card forever.
+    this._catalog.removeModels(group, [...target])
     this._catalog.setConnected(group, kept as BuiltModelEntry[], this._catalog.get(group)?.report ?? {
       at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false,
     }, profile)
+    // Any leftover hide keys for the removed IDs are inert; they are left alone rather than
+    // rewriting settings from here (that path belongs to the settings editor).
     this._ctx.logger?.info?.(`starapi: pruned ${target.size} unsupported model(s) from ${family.providerId}`)
     return this.getGroupState(group)
   }

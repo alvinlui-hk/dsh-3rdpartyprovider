@@ -330,21 +330,52 @@ export function ThirdPartyUsagePill({
   if (!activeGroup || !activeMeta || !pillCfg.enabled) return null
 
   // Built-in catalog providers report coding-plan quota; the host adapts it into `subscription`.
+  // Rendered like Antigravity: one mini bar per quota window, headline = the least remaining.
   const isPlan = gateway === 'qwen' || gateway === 'zai' || gateway === 'minimax'
   if (isPlan) {
     const plan = (data?.subscription ?? null) as Record<string, unknown> | null
-    const pick = (...keys: string[]): number | undefined => {
-      for (const k of keys) {
-        const n = Number(plan?.[k])
-        if (Number.isFinite(n)) return n
-      }
-      return undefined
+    const usedOf = (key: string): number | undefined => {
+      const n = Number(plan?.[key])
+      return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : undefined
     }
-    const used = pick('monthPercent', 'sessionPercent', 'fiveHourPercent', 'weekPercent')
+    const resetOf = (key: string): string | undefined => {
+      const v = plan?.[key]
+      return typeof v === 'string' && v.length > 0 ? v : undefined
+    }
+    const countOf = (usedKey: string, totalKey: string): string => {
+      const u = Number(plan?.[usedKey])
+      const tot = Number(plan?.[totalKey])
+      return Number.isFinite(u) && Number.isFinite(tot) && tot > 0
+        ? `${u.toLocaleString()} / ${tot.toLocaleString()}`
+        : ''
+    }
+    // Qwen has no 5-hour split on the individual plan; Z.ai / MiniMax report session + weekly.
+    const windows: Array<{ key: string; resetKey: string; label: string; counts: string }> = isPlan && gateway === 'qwen'
+      ? [
+          { key: 'monthPercent', resetKey: 'monthResetAt', label: t('plan.month'), counts: countOf('monthUsed', 'monthTotal') },
+          { key: 'fiveHourPercent', resetKey: 'fiveHourResetAt', label: t('plan.fiveHour'), counts: countOf('fiveHourUsed', 'fiveHourTotal') },
+          { key: 'weekPercent', resetKey: 'weekResetAt', label: t('plan.week'), counts: countOf('weekUsed', 'weekTotal') },
+        ]
+      : [
+          { key: 'sessionPercent', resetKey: 'sessionResetAt', label: t('plan.session'), counts: countOf('sessionUsed', 'sessionTotal') },
+          { key: 'weekPercent', resetKey: 'weekResetAt', label: t('plan.week'), counts: countOf('weekUsed', 'weekTotal') },
+        ]
+    const bars = windows
+      .map((w) => ({ ...w, used: usedOf(w.key) }))
+      .filter((w) => w.used !== undefined)
+      .map((w) => ({ ...w, remaining: 100 - (w.used as number) }))
+    const worst = bars.length > 0 ? Math.min(...bars.map((b) => b.remaining)) : undefined
     const planFailed = data?.status === 'error' || !plan
-    const label = typeof plan?.plan === 'string' ? plan.plan : activeMeta.relayLabel
-    const text = planFailed ? t('usage.failed') : !data ? t('usage.loading') : used === undefined ? t('usage.unknown') : `${used}%`
-    const planTone: Tone = !data ? 'idle' : planFailed ? 'error' : used === undefined ? 'default' : resolveQuotaTone(used)
+    const label = typeof plan?.plan === 'string' && plan.plan ? plan.plan : activeMeta.relayLabel
+    const text = planFailed
+      ? t('usage.failed')
+      : !data
+        ? t('usage.loading')
+        : worst === undefined
+          ? t('usage.unknown')
+          : `${Math.round(worst)}%`
+    const planTone: Tone = !data ? 'idle' : planFailed ? 'error' : resolveQuotaTone(worst)
+    const suffix = t('agy.quota.remainingSuffix')
     return (
       <ComposerQuotaPill
         className="thirdparty-usage-pill"
@@ -352,11 +383,47 @@ export function ThirdPartyUsagePill({
         value={text}
         tone={planTone}
         refreshing={refreshing}
-        ariaLabel={`${label} ${text}`}
+        ariaLabel={`${label} ${text}${suffix}`}
+        title={`${label} ${text}${suffix}`}
+        miniBars={bars.map((b) => ({
+          pct: b.remaining,
+          label: `${label} ${b.label}${suffix}`,
+        }))}
+        popoverTitle={label}
+        popoverAriaLabel={label}
         onRefresh={() => { void loadRef.current?.(true) }}
         refreshLabel={t('usage.refresh')}
+        closeLabel={t('agy.quota.close')}
         data-testid="thirdparty-plan-pill"
-      />
+      >
+        <div style={{ display: 'grid', gap: '10px' }}>
+          {bars.length === 0 ? (
+            <Notice kind="warn">{planFailed ? t('usage.failed') : t('usage.unknown')}</Notice>
+          ) : bars.map((b) => (
+            <div key={b.key} style={{ display: 'grid', gap: '4px' }}>
+              <KeyValueRow label={b.label} value={`${Math.round(b.remaining)}%${suffix}`} />
+              <QuotaProgressBar
+                pct={b.remaining}
+                tone={resolveQuotaTone(b.remaining)}
+                label={`${b.label}${suffix}`}
+              />
+              {b.counts ? <span className="dpui-field-desc">{b.counts}</span> : null}
+              {resetOf(b.resetKey) ? (
+                <span className="dpui-field-desc">{formatShortTime(resetOf(b.resetKey)!)}</span>
+              ) : null}
+            </div>
+          ))}
+          {gateway === 'zai' && Number.isFinite(Number(plan?.searchesTotal)) ? (
+            <KeyValueRow
+              label={t('plan.searchesLabel')}
+              value={`${Number(plan?.searchesUsed ?? 0).toLocaleString()} / ${Number(plan?.searchesTotal).toLocaleString()}`}
+            />
+          ) : null}
+          {gateway === 'qwen' && Number.isFinite(Number(plan?.remainingDays)) ? (
+            <KeyValueRow label={t('plan.daysLabel')} value={String(Number(plan?.remainingDays))} />
+          ) : null}
+        </div>
+      </ComposerQuotaPill>
     )
   }
 

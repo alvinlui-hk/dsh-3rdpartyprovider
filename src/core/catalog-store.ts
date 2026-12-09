@@ -94,6 +94,29 @@ export class CatalogStore {
    * Merge an existing `llm-pi-ai` profile's models into the catalog if not yet recorded
    * (e.g. seamlessly upgrading from v1.3.x without re-probing).
    */
+  /**
+   * Permanently forget models. Hiding keeps them here so they can be shown again; an explicit prune
+   * must drop them, otherwise `hydrateFromProfile` would keep resurrecting them in the UI.
+   */
+  removeModels(group: GroupId, ids: readonly string[]): number {
+    const existing = this._groups.get(group)
+    if (!existing || ids.length === 0) return 0
+    const target = new Set(ids)
+    const kept = existing.models.filter((m) => !(typeof m?.id === 'string' && target.has(m.id)))
+    const removed = existing.models.length - kept.length
+    if (removed === 0) return 0
+    existing.models = kept
+    if (existing.report) {
+      existing.report = {
+        ...existing.report,
+        models: existing.report.models.filter((m) => !target.has(m.id)),
+      }
+    }
+    existing.updatedAt = Date.now()
+    this.flush()
+    return removed
+  }
+
   hydrateFromProfile(group: GroupId, profile: StoredProviderProfile | undefined): StoredModelLike[] {
     const profileModels = Array.isArray(profile?.models) ? profile.models : []
     const existing = this._groups.get(group)
