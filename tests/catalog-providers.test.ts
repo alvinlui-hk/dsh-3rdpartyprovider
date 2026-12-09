@@ -185,7 +185,7 @@ describe('append-only merge protects hand-tuned settings', () => {
       contextWindow: 1_000_000,
       maxTokens: 131_072,
       input: ['text', 'image'],
-      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
+      reasoningEfforts: { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' },
     })
   })
 
@@ -197,7 +197,7 @@ describe('append-only merge protects hand-tuned settings', () => {
       contextWindow: 1_000_000,
       maxTokens: 131_072,
       input: ['text', 'image'],
-      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+      reasoningEfforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
     })
   })
 
@@ -385,7 +385,7 @@ describe('plan allowlist and explicit pruning', () => {
     expect(m4.contextWindow).toBe(1_000_000)
     expect(m4.maxTokens).toBe(131_072)
     expect(m4.input).toEqual(['text', 'image'])
-    expect(m4.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(m4.efforts).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
     expect(after.specFillPending).toBe(0)
 
     // The user-authored entry keeps its custom values and does NOT gain the verified effort list.
@@ -396,6 +396,32 @@ describe('plan allowlist and explicit pruning', () => {
     // A second run is a no-op.
     await h.controller.fillCatalogSpecs('minimax')
     expect((await h.controller.getGroupState('minimax')).models[0]).toEqual(m4)
+    await h.controller.disposeAsync()
+  })
+
+  it('adds only the effort ladder to a row that already has metadata but no efforts', async () => {
+    // glm-5.3 came from the user's earlier manual edit: it has name/context/output but no efforts.
+    const userRow = { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text'] }
+    const h = harness({ zai: { apiKeyEnv: 'ZAI_API_KEY', models: [userRow] } }, ZAI_LIVE, { ZAI_API_KEY: 'K' })
+
+    expect((await h.controller.getGroupState('zai')).specFillPending).toBe(1)
+    const after = await h.controller.fillCatalogSpecs('zai')
+    const row = after.models[0]!
+    // Effort ladder added, measured on the live plan (low/high/xhigh/max).
+    expect(row.efforts).toEqual(['low', 'high', 'xhigh', 'max'])
+    // Every other field is exactly what the user had.
+    expect(h.providers().zai!.models![0]).toEqual({ ...userRow, reasoningEfforts: { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' } })
+    expect((await h.controller.getGroupState('zai')).specFillPending).toBe(0)
+    await h.controller.disposeAsync()
+  })
+
+  it('never overrides an effort list the user already declared', async () => {
+    const userRow = { id: 'glm-5.3', name: 'GLM-5.3', reasoningEfforts: { high: 'high' } }
+    const h = harness({ zai: { apiKeyEnv: 'ZAI_API_KEY', models: [userRow] } }, ZAI_LIVE, { ZAI_API_KEY: 'K' })
+    expect((await h.controller.getGroupState('zai')).specFillPending).toBe(0)
+    await h.controller.fillCatalogSpecs('zai')
+    expect(h.writes).toEqual([])
+    expect(h.providers().zai!.models![0]).toEqual(userRow)
     await h.controller.disposeAsync()
   })
 
@@ -443,7 +469,7 @@ describe('controller catalog scan', () => {
       contextWindow: 1_000_000,
       maxTokens: 131_072,
       input: ['text', 'image'],
-      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+      reasoningEfforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
     })
     expect(after.apiKeyEnv).toBe('MINIMAX_API_KEY')
     expect(JSON.stringify(tuned.models)).toBe(before)

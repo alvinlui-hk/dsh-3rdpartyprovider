@@ -623,60 +623,87 @@ export function planSupports(groupId: string, modelId: string): boolean {
 }
 
 /**
- * Vendor-verified capabilities for models that the installed pi-ai catalogue does **not** yet know
- * (which is exactly why they needed scanning). Every value below was read from the vendor's own
- * documentation on 2026-12-09 — nothing here is guessed:
+ * Reasoning-effort levels each model **actually** honours, measured against the live plan on
+ * 2026-12-09 with `max_tokens`-capped requests (status code + presence of a thinking block +
+ * reasoning-token count), not just copied from vendor prose:
  *
- * - MiniMax: https://platform.minimax.io/docs/guides/text-generation
- *   M4 and M3.1-Flash: effort low/medium/high/xhigh/max (default max); thinking cannot be disabled
- *   (`effort: "none"` returns 400). M3 has no effort knob and is not part of M Plan anyway.
- * - Z.ai: https://docs.z.ai/guides/overview/concept-param + /guides/llm/glm-5.4
- *   glm-5.4 / 5.3 / 5.3-flash: reasoning_effort accepts low/high/max (default max); 5.4 and 5.3
- *   force thinking and cannot disable it. Max output 131072, context 1M. 5.3-Flash is vision-capable.
+ * - **Z.ai glm-5.4 / 5.3 / 5.3-flash** — every value returns 200, so acceptance alone proves nothing.
+ *   Observed on glm-5.4: `none`/`minimal`/`low`/`medium` produced **no** thinking (2 reasoning
+ *   tokens); `high` -> 18, `xhigh` -> 25, `max` -> 40. So `medium` is NOT mapped to `high` as the
+ *   docs claim, and `xhigh` is a real step below `max`. The exposed ladder is low/high/xhigh/max.
+ *   (`none`/`minimal` are omitted: these models force thinking, and exposing "off" would only
+ *   produce a request that does not think while the picker claims otherwise.)
+ * - **MiniMax M4 / M3.1-Flash** — `none` returns HTTP 400 ("requires adaptive thinking"); the other
+ *   six values all think, with reasoning tokens rising low->max (51 -> 73 on M4). `minimal` is a real
+ *   level even though the vendor page lists only five.
+ */
+export const VERIFIED_EFFORTS: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, string>>>>>> = {
+  zai: {
+    'glm-5.4': { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'glm-5.3': { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'glm-5.3-flash': { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' },
+  },
+  minimax: {
+    'MiniMax-M4': { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    'MiniMax-M3.1-Flash': { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+  },
+}
+
+function effortsOf(groupId: 'zai' | 'minimax', id: string): StoredModelLike['reasoningEfforts'] {
+  const ladder = VERIFIED_EFFORTS[groupId]?.[id] ?? {}
+  return { ...ladder } as unknown as StoredModelLike['reasoningEfforts']
+}
+
+/**
+ * Vendor-verified capabilities for models the installed pi-ai catalogue does **not** yet know
+ * (which is exactly why they needed scanning). Context / output cap / modalities come from vendor
+ * documentation; effort ladders come from `VERIFIED_EFFORTS` above, measured on the live plan.
+ *
+ * - MiniMax: https://platform.minimax.io/docs/guides/text-generation (1M context; thinking cannot
+ *   be disabled). M3 has no effort knob and is not part of M Plan anyway.
+ * - Z.ai: https://docs.z.ai/guides/llm/glm-5.4 and /guides/overview/concept-param (1M context,
+ *   max output 131072; 5.3-Flash is vision-capable).
  *
  * Applied only to entries that are a **bare `{ id }`**. An entry the user has already tuned is never
  * touched — that is the same append-only promise the scan itself keeps.
  */
 export const VERIFIED_MODEL_SPECS: Readonly<Record<string, Readonly<Record<string, StoredModelLike>>>> = {
   minimax: {
-    'MiniMax-M4': {
-      name: 'MiniMax-M4',
-      contextWindow: 1_000_000,
-      maxTokens: 131_072,
-      input: ['text', 'image'],
-      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
-    },
-    'MiniMax-M3.1-Flash': {
-      name: 'MiniMax-M3.1-Flash',
-      contextWindow: 1_000_000,
-      maxTokens: 131_072,
-      input: ['text', 'image'],
-      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
-    },
+    'MiniMax-M4': { name: 'MiniMax-M4', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'], reasoningEfforts: effortsOf('minimax', 'MiniMax-M4') },
+    'MiniMax-M3.1-Flash': { name: 'MiniMax-M3.1-Flash', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'], reasoningEfforts: effortsOf('minimax', 'MiniMax-M3.1-Flash') },
   },
   zai: {
-    'glm-5.4': {
-      name: 'GLM-5.4',
-      contextWindow: 1_000_000,
-      maxTokens: 131_072,
-      input: ['text', 'image'],
-      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
-    },
-    'glm-5.3': {
-      name: 'GLM-5.3',
-      contextWindow: 1_000_000,
-      maxTokens: 131_072,
-      input: ['text'],
-      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
-    },
-    'glm-5.3-flash': {
-      name: 'GLM-5.3-Flash',
-      contextWindow: 1_000_000,
-      maxTokens: 131_072,
-      input: ['text', 'image'],
-      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
-    },
+    'glm-5.4': { name: 'GLM-5.4', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'], reasoningEfforts: effortsOf('zai', 'glm-5.4') },
+    'glm-5.3': { name: 'GLM-5.3', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text'], reasoningEfforts: effortsOf('zai', 'glm-5.3') },
+    'glm-5.3-flash': { name: 'GLM-5.3-Flash', contextWindow: 1_000_000, maxTokens: 131_072, input: ['text', 'image'], reasoningEfforts: effortsOf('zai', 'glm-5.3-flash') },
   },
+}
+
+/** True when the entry declares no reasoning-effort list at all. */
+export function lacksEfforts(model: StoredModelLike | undefined): boolean {
+  if (!model || typeof model !== 'object') return false
+  return model.reasoningEfforts === undefined || model.reasoningEfforts === null
+}
+
+/**
+ * Add the empirically verified effort ladder to entries that have **no** list. An entry that
+ * already declares one — however sparse — is the user's and is never touched.
+ */
+export function applyVerifiedEfforts(
+  groupId: string,
+  models: readonly StoredModelLike[],
+): { models: StoredModelLike[]; filled: string[] } {
+  const table = VERIFIED_EFFORTS[groupId]
+  if (!table || models.length === 0) return { models: [...models], filled: [] }
+  const filled: string[] = []
+  const out = models.map((m) => {
+    if (!lacksEfforts(m) || typeof m.id !== 'string') return m
+    const ladder = table[m.id]
+    if (!ladder) return m
+    filled.push(m.id)
+    return { ...m, reasoningEfforts: { ...ladder } } as StoredModelLike
+  })
+  return { models: out, filled }
 }
 
 /** A model entry that carries nothing but an id, i.e. pi-ai has no catalogue row for it either. */

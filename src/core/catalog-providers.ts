@@ -13,7 +13,13 @@
  * pi-ai keeps resolving their native metadata from its own catalog.
  */
 import { StarapiError } from './errors.js'
-import { applyVerifiedSpecs, isBareModelEntry, planSupports } from './families.js'
+import {
+  applyVerifiedEfforts,
+  applyVerifiedSpecs,
+  isBareModelEntry,
+  lacksEfforts,
+  planSupports,
+} from './families.js'
 import type { FamilyDefinition, StoredModelLike, StoredProviderProfile } from './families.js'
 
 export const CATALOG_LIST_TIMEOUT_MS = 25_000
@@ -173,18 +179,42 @@ export function planCatalogModels(
 }
 
 /**
- * Bare `{ id }` rows already on the route that now have a vendor-verified spec. Fill only those;
- * anything the user authored (or that pi-ai already describes) is returned by reference.
+ * Bring the route's rows up to what we can verify, in two non-overlapping cases:
+ *
+ * 1. a **bare `{ id }`** row gets its full verified spec (name, context, output cap, modalities,
+ *    effort ladder);
+ * 2. a row that already carries metadata but **no effort list** gets only the effort ladder added —
+ *    every other field is the user's and stays as is.
+ *
+ * A row that already declares an effort list is never touched.
  */
 export function planSpecFill(
   family: FamilyDefinition,
   profile: StoredProviderProfile | undefined,
 ): { value: StoredModelLike[]; filled: string[] } {
   const raw = Array.isArray(profile?.models) ? profile!.models! : []
-  const candidates = raw.filter((m) => isBareModelEntry(m))
-  if (candidates.length === 0) return { value: [...raw], filled: [] }
-  const { models, filled } = applyVerifiedSpecs(family.id, candidates)
+  if (raw.length === 0) return { value: [...raw], filled: [] }
+  const bare = raw.filter((m) => isBareModelEntry(m))
+  const withoutEfforts = raw.filter((m) => !isBareModelEntry(m) && lacksEfforts(m))
+  if (bare.length === 0 && withoutEfforts.length === 0) return { value: [...raw], filled: [] }
+
+  const specById = new Map<string, StoredModelLike>()
+  if (bare.length > 0) {
+    const { models, filled } = applyVerifiedSpecs(family.id, bare)
+    filled.forEach((id, i) => specById.set(id, models[i]!))
+  }
+  const effortById = new Map<string, StoredModelLike>()
+  if (withoutEfforts.length > 0) {
+    const { models, filled } = applyVerifiedEfforts(family.id, withoutEfforts)
+    filled.forEach((id, i) => effortById.set(id, models[i]!))
+  }
+  const filled = [...specById.keys(), ...effortById.keys()]
   if (filled.length === 0) return { value: [...raw], filled: [] }
-  const replaced = new Map(candidates.map((m, i) => [m, models[i]!]))
-  return { value: raw.map((m) => replaced.get(m) ?? m), filled }
+
+  const value = raw.map((m) => {
+    const id = typeof m?.id === 'string' ? m.id : undefined
+    if (!id) return m
+    return specById.get(id) ?? effortById.get(id) ?? m
+  })
+  return { value, filled }
 }
