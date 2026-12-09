@@ -317,29 +317,44 @@ export class AntigravityHostController {
     emitter.emit?.('llm/models-updated', AGY_PROVIDER_ID)
   }
 
-  private resolveLlm(scope?: Record<string, unknown>): LlmRegistryLike | undefined {
-    const getFrom = (target: Record<string, unknown> | undefined): LlmRegistryLike | undefined => {
-      if (!target) return undefined
-      const direct = target.llm as LlmRegistryLike | undefined
-      if (direct) return direct
-      const getter = target.get as ((name: string) => unknown) | undefined
-      return (typeof getter === 'function' ? getter.call(target, 'llm') : undefined) as LlmRegistryLike | undefined
+  /**
+   * Read a host service **only** through the soft `get()` accessor.
+   *
+   * Cordis rejects direct service property reads (`ctx.llm`) from a fiber that has not declared the
+   * service in `inject`, throwing `cannot get property "llm" without inject`. That would abort the
+   * whole `starapi` fiber and 404 every group's RPC, so property access is never used on a real
+   * Context. Plain test doubles without `get()` fall back to their own property.
+   */
+  private readService<T>(target: Record<string, unknown> | undefined, name: string): T | undefined {
+    if (!target) return undefined
+    const getter = target.get as ((key: string) => unknown) | undefined
+    if (typeof getter === 'function') {
+      try {
+        return getter.call(target, name) as T | undefined
+      } catch {
+        return undefined
+      }
     }
-    return getFrom(scope) ?? getFrom(this._rawCtx)
+    try {
+      return target[name] as T | undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  private resolveLlm(scope?: Record<string, unknown>): LlmRegistryLike | undefined {
+    return (
+      this.readService<LlmRegistryLike>(scope, 'llm')
+      ?? this.readService<LlmRegistryLike>(this._rawCtx, 'llm')
+    )
   }
 
   private resolveSubprocess(scope?: Record<string, unknown>): SubprocessRuntime | undefined {
-    const getFrom = (target: Record<string, unknown> | undefined): SubprocessRuntime | undefined => {
-      if (!target) return undefined
-      const direct = target.subprocess as SubprocessRuntime | undefined
-      if (direct && typeof direct.spawn === 'function') return direct
-      const getter = target.get as ((name: string) => unknown) | undefined
-      const viaGet = (typeof getter === 'function' ? getter.call(target, 'subprocess') : undefined) as
-        | SubprocessRuntime
-        | undefined
-      return viaGet && typeof viaGet.spawn === 'function' ? viaGet : undefined
+    const pick = (target: Record<string, unknown> | undefined): SubprocessRuntime | undefined => {
+      const hit = this.readService<SubprocessRuntime>(target, 'subprocess')
+      return hit && typeof hit.spawn === 'function' ? hit : undefined
     }
-    return getFrom(scope) ?? getFrom(this._rawCtx)
+    return pick(scope) ?? pick(this._rawCtx)
   }
 
   private ensureAccounts(subprocess?: SubprocessRuntime): AccountsManager {
@@ -379,21 +394,19 @@ export class AntigravityHostController {
   }
 
   /**
-   * Bind to Cordis `llm` + `subprocess` services (either already present on `ctx` or via `ctx.inject`).
+   * Bind to Cordis `llm` + `subprocess`.
+   *
+   * On a real Cordis context this always goes through `ctx.inject(['llm','subprocess'], …)` so the
+   * services are declared for the scope that uses them and the runtime is torn down with that scope.
+   * Antigravity stays optional: if either service is missing, the other five groups keep working.
+   * Plain test doubles (no `inject`) activate directly.
    */
   mount(cordisCtx?: Context): void {
     const targetCtx = (cordisCtx ?? this._rawCtx) as unknown as Record<string, unknown>
-    const immediateLlm = this.resolveLlm(targetCtx)
-    const immediateSubprocess = this.resolveSubprocess(targetCtx)
-
-    if (immediateLlm && immediateSubprocess) {
-      this.activateRuntime(targetCtx, immediateLlm, immediateSubprocess)
-      return
-    }
-
     const injectFn = targetCtx.inject as
       | ((deps: string[], cb: (scope: Record<string, unknown>) => void) => void)
       | undefined
+
     if (typeof injectFn === 'function') {
       injectFn.call(targetCtx, ['llm', 'subprocess'], (scope) => {
         const llm = this.resolveLlm(scope)
@@ -411,7 +424,12 @@ export class AntigravityHostController {
           )
         }
       })
+      return
     }
+
+    const llm = this.resolveLlm(targetCtx)
+    const subprocess = this.resolveSubprocess(targetCtx)
+    if (llm && subprocess) this.activateRuntime(targetCtx, llm, subprocess)
   }
 
   private activateRuntime(

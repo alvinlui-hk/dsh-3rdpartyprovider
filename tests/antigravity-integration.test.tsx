@@ -130,6 +130,58 @@ function emptyGroup(group: GroupId): GroupStateView {
 }
 
 describe('v2.2.0 Google Antigravity (ACP) host & RPC integration', () => {
+  it('activates inside a Cordis fiber that only injected credentials (never reads ctx.llm as a property)', async () => {
+    // Regression: reading `ctx.llm` / `ctx.subprocess` as properties from a fiber that has not
+    // declared them in `inject` throws `cannot get property "llm" without inject`, which aborted the
+    // whole starapi fiber and made every group's RPC return HTTP 404.
+    const root = new Context()
+    const registered: string[][] = []
+    root.provide('credentials', {
+      describe: async () => ({ configured: false, writable: true }),
+      resolve: async () => undefined,
+      set: async () => {},
+      unset: async () => {},
+    })
+    root.provide('llm', {
+      registerAdapter(providers: string[]) {
+        registered.push(providers)
+        return () => {}
+      },
+    })
+    root.provide('subprocess', createStubSubprocess())
+
+    let controller: ReturnType<typeof createController> | undefined
+    let propertyReadThrew = false
+
+    root.inject(['credentials'], (scope) => {
+      // Record whether this Cordis build guards direct service property reads. DSH's loader fiber
+      // does (`cannot get property "llm" without inject`); the plugin must not rely on either behaviour.
+      try {
+        void (scope as unknown as { llm: unknown }).llm
+      } catch {
+        propertyReadThrew = true
+      }
+      controller = createController(scope as never, {}, { cacheDir: null, agyFindCli: () => undefined })
+    })
+
+    // Cordis may defer the inject callback until the fiber settles.
+    for (let i = 0; i < 50 && !controller; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+
+    // Either way, activation must succeed via ctx.inject + get(), never via a service property read.
+    void propertyReadThrew
+    expect(controller).toBeDefined()
+    expect(registered).toEqual([[AGY_PROVIDER_ID]])
+    expect(controller!.antigravity?.adapterConflict).toBe(false)
+    expect(controller!.antigravity?.isAdapterRegistered).toBe(true)
+
+    const states = await controller!.getAllStates()
+    expect(Object.keys(states.groups)).toEqual([...GROUP_IDS])
+
+    await controller!.disposeAsync()
+  })
+
   it('catches DUPLICATE_ADAPTER gracefully when standalone dsh-bundle-antigravity-acp is still active', async () => {
     const warnings: string[] = []
     const ctx = {
@@ -149,7 +201,9 @@ describe('v2.2.0 Google Antigravity (ACP) host & RPC integration', () => {
           throw new LlmError('Provider antigravity-acp already registered', 'DUPLICATE_ADAPTER')
         },
       },
-      get() {
+      get(name: string) {
+        if (name === 'llm') return this.llm
+        if (name === 'subprocess') return this.subprocess
         return undefined
       },
     }

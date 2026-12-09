@@ -109,10 +109,21 @@ export interface GrokDetailedModel extends GrokListedModel {
 }
 
 export function resolveAuthorizationService(ctx: HostContextLike): AuthorizationServiceLike | undefined {
-  const fromGet = ctx.get?.('authorization') as AuthorizationServiceLike | undefined
+  // Soft `get()` only: Cordis throws `cannot get property "authorization" without inject` on a direct
+  // property read from a fiber that has not declared the service, which would abort `getAllStates`.
+  // Profiles without an authorization service must simply report Grok sign-in as unavailable.
+  let fromGet: AuthorizationServiceLike | undefined
+  try {
+    fromGet = ctx.get?.('authorization') as AuthorizationServiceLike | undefined
+  } catch {
+    fromGet = undefined
+  }
   if (fromGet && typeof fromGet.begin === 'function') return fromGet
-  const direct = (ctx as { authorization?: AuthorizationServiceLike }).authorization
-  if (direct && typeof direct.begin === 'function') return direct
+  // Plain test doubles may expose the service as an own property instead of a `get()` accessor.
+  if (typeof ctx.get !== 'function') {
+    const direct = (ctx as { authorization?: AuthorizationServiceLike }).authorization
+    if (direct && typeof direct.begin === 'function') return direct
+  }
   return undefined
 }
 
