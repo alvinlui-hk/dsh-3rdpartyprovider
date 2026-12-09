@@ -48,6 +48,15 @@ managing the official `agy acp` stdio process, a per-conversation loopback MCP t
 
 ### Fixed
 
+- **Cordis services are never read as properties.** Reading `ctx.llm` / `ctx.subprocess` from a fiber
+  that has not declared them in `inject` throws `cannot get property "llm" without inject`. That aborted
+  the whole `starapi` fiber during activation, so `remote.starapi` never registered and **every** group
+  (StarAPI, RC, Grok included) failed with `HTTP 404 /api/starapi/getAllStates`. Service lookup now uses
+  only the soft `get()` accessor, and the Antigravity runtime binds through
+  `ctx.inject(['llm','subprocess'], …)` so it stays optional and is torn down with that scope.
+  `resolveAuthorizationService` had the same latent bug since 2.1.0 (only reachable in profiles without
+  an authorization service) and is fixed the same way. Covered by a regression test that drives a real
+  Cordis fiber which injected only `credentials`.
 - **`DUPLICATE_ADAPTER` no longer takes the plugin down.** If the standalone
   `dsh-bundle-antigravity-acp` bundle is still active, `ctx.llm.registerAdapter` throws. That is now
   caught: the other five groups and the settings card keep working, and the Antigravity tab plus the
