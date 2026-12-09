@@ -16,10 +16,10 @@
         "zh": "DSH 第三方模型供應商"
       },
       "description": {
-        "en": "Configure StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, and Grok (xAI) relay and subscription providers in DSH, with account-specific model discovery and per-model reasoning settings.",
-        "zh": "喺 DSH 設定 StarAPI Claude、StarAPI Codex、RC Claude、RC Codex 同 Grok（xAI）中轉及訂閱供應商，並按帳戶偵測模型及各模型推理設定。"
+        "en": "Configure StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, Grok (xAI), and Google Antigravity (ACP) relay and subscription providers in DSH, with account-specific model discovery and per-model reasoning settings.",
+        "zh": "喺 DSH 設定 StarAPI Claude、StarAPI Codex、RC Claude、RC Codex、Grok（xAI）同 Google Antigravity（ACP）中轉及訂閱供應商，並按帳戶偵測模型及各模型推理設定。"
       },
-      "icon": "https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/v2.1.0/icon.svg",
+      "icon": "https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/v2.2.0/icon.svg",
       "author": "Alvin Lui",
       "homepage": "https://github.com/alvinlui-hk/dsh-3rdpartyprovider",
       "repository": {
@@ -36,6 +36,16 @@
         ]
       },
       "versions": [
+        {
+          "version": "2.2.0",
+          "publishTimestamp": 1796789131,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+          }
+        },
         {
           "version": "2.1.0",
           "publishTimestamp": 1796749132,
