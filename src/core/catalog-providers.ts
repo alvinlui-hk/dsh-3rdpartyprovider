@@ -13,6 +13,7 @@
  * pi-ai keeps resolving their native metadata from its own catalog.
  */
 import { StarapiError } from './errors.js'
+import { planSupports } from './families.js'
 import type { FamilyDefinition, StoredModelLike, StoredProviderProfile } from './families.js'
 
 export const CATALOG_LIST_TIMEOUT_MS = 25_000
@@ -100,13 +101,29 @@ export async function scanCatalogModels(
   const ids: string[] = []
   const skipped: string[] = []
   for (const id of all) {
-    if (family.isModel(id)) ids.push(id)
+    // The endpoint advertises the whole public catalogue; the plan only includes a subset.
+    if (family.isModel(id) && planSupports(family.id, id)) ids.push(id)
     else skipped.push(id)
   }
   if (ids.length === 0) {
     throw new StarapiError('NO_MODELS', `${family.displayName} returned no usable chat models`)
   }
   return { ids, skipped }
+}
+
+/**
+ * IDs currently configured that the plan does not include. Pruning is a **separate, explicit**
+ * action — a scan never removes anything, so the append-only guarantee still holds.
+ */
+export function unsupportedConfiguredIds(
+  family: FamilyDefinition,
+  profile: StoredProviderProfile | undefined,
+): string[] {
+  const raw = profile?.models
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((m) => (typeof m?.id === 'string' ? m.id : ''))
+    .filter((id) => id.length > 0 && !planSupports(family.id, id))
 }
 
 export interface CatalogMergePlan {

@@ -528,6 +528,7 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
       getGroupState: async (g) => groups[g],
       startConnect: async (g) => groups[g],
       removeGroup: async (g) => groups[g],
+      pruneCatalogModels: async (g: never) => { throw new Error("not used") },
       startGrokSignIn: async () => groups['grok-xai'],
       cancelGrokSignIn: async () => groups['grok-xai'],
       testModel: async ({ group, model, effort }) => ({

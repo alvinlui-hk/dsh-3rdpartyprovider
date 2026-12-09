@@ -107,6 +107,7 @@ interface RawStarapiRemoteFace {
   getGroupState?(req: { group: GroupId }): Promise<unknown>
   startConnect?(req: StartConnectRequest): Promise<unknown>
   removeGroup?(req: RemoveGroupRequest): Promise<unknown>
+  pruneCatalogModels?(req: { group: GroupId; ids: readonly string[] }): Promise<unknown>
   readUsage?(req?: ReadUsageRequest): Promise<unknown>
   testModel?(req: TestModelRequest): Promise<unknown>
   /** v2.1.0+: Grok xAI device-code OAuth controls. */
@@ -139,6 +140,7 @@ export interface StarapiClientApi {
   getGroupState(group: GroupId): Promise<GroupStateView>
   startConnect(group: GroupId, key?: string): Promise<GroupStateView>
   removeGroup(group: GroupId, forgetKey?: boolean): Promise<GroupStateView>
+  pruneCatalogModels(group: GroupId, ids: readonly string[]): Promise<GroupStateView>
   testModel(req: TestModelRequest): Promise<TestModelResult>
   startGrokSignIn(): Promise<GroupStateView>
   cancelGrokSignIn(): Promise<GroupStateView>
@@ -355,6 +357,13 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
       const next = await call<GroupStateView>((face) =>
         face.removeGroup?.({ group, ...(forgetKey ? { forgetKey: true } : {}) }),
       )
+      invalidateGateway(GROUP_META[group].gateway)
+      for (const fn of stateListeners) fn()
+      return next
+    },
+
+    async pruneCatalogModels(group, ids) {
+      const next = await call<GroupStateView>((face) => face.pruneCatalogModels?.({ group, ids }))
       invalidateGateway(GROUP_META[group].gateway)
       for (const fn of stateListeners) fn()
       return next

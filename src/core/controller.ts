@@ -35,7 +35,7 @@ import type { CatalogStore } from './catalog-store.js'
 import { normalizeKey, redact, StarapiError } from './errors.js'
 import { FAMILIES, rootFor } from './families.js'
 import type { BuiltModelEntry, FamilyDefinition, StoredModelLike } from './families.js'
-import { planCatalogModels, scanCatalogModels } from './catalog-providers.js'
+import { planCatalogModels, scanCatalogModels, unsupportedConfiguredIds } from './catalog-providers.js'
 import {
   deleteGrokCredential,
   fetchGrokCatalog,
@@ -601,6 +601,38 @@ export class ThirdPartyController {
         finishedAt: Date.now(),
       })
     }
+  }
+
+  /**
+   * Remove configured models the subscription plan does not include. Explicit and opt-in: the
+   * caller passes the exact IDs it showed the user, and anything not in that list is preserved
+   * byte-for-byte. Never touches `apiKeyEnv`, `compat`, `modelOverrides` or any other profile field.
+   */
+  async pruneCatalogModels(group: GroupId, ids: readonly string[]): Promise<GroupStateView> {
+    const family = FAMILIES[group]
+    if (family.authKind !== 'catalog-key') {
+      throw new StarapiError('CATALOG_PROTECTED', 'only built-in catalog providers support pruning')
+    }
+    if (this._jobs[group].running) throw new StarapiError('BUSY', 'a connect run is in progress')
+    const profile = this._backend.readProfile(family)
+    const raw = profile?.models
+    if (!Array.isArray(raw)) return this.getGroupState(group)
+
+    const allowed = new Set(unsupportedConfiguredIds(family, profile))
+    const target = new Set(ids.filter((id) => allowed.has(id)))
+    if (target.size === 0) return this.getGroupState(group)
+
+    const kept = raw.filter((m) => !(typeof m?.id === 'string' && target.has(m.id)))
+    const hidden = this.hiddenSet()
+    const visible = kept.filter(
+      (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
+    )
+    await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
+    this._catalog.setConnected(group, kept as BuiltModelEntry[], this._catalog.get(group)?.report ?? {
+      at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false,
+    }, profile)
+    this._ctx.logger?.info?.(`starapi: pruned ${target.size} unsupported model(s) from ${family.providerId}`)
+    return this.getGroupState(group)
   }
 
   async removeGroup(group: GroupId, forgetKey = false): Promise<GroupStateView> {

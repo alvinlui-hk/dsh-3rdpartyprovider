@@ -14,6 +14,7 @@ import {
   parseCatalogModelIds,
   planCatalogModels,
   scanCatalogModels,
+  unsupportedConfiguredIds,
 } from '../src/core/catalog-providers.js'
 import { buildProviderProfile, FAMILIES, rootFor } from '../src/core/families.js'
 import type { StoredProviderProfile } from '../src/core/families.js'
@@ -123,17 +124,21 @@ describe('live scan filters non-chat models', () => {
   it('surfaces MiniMax-M4 and glm-5.4, and skips the families retired on 2026-11-18', async () => {
     const mm = await scanCatalogModels(FAMILIES.minimax, FAMILIES.minimax.defaultRoot, 'K',
       (async () => jsonResponse(MINIMAX_LIVE)) as unknown as typeof fetch)
-    expect(mm.ids).toEqual(['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'])
+    // M Plan includes only M4 and M3.1 Flash on every tier; M3 is a public-catalogue model.
+    expect(mm.ids).toEqual(['MiniMax-M4', 'MiniMax-M3.1-Flash'])
     // The endpoint still advertises these, but the official model list marks them retired.
     for (const retired of ['MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.5', 'MiniMax-M2.1', 'MiniMax-M2']) {
       expect(mm.ids).not.toContain(retired)
       expect(mm.skipped).toContain(retired)
     }
+    expect(mm.skipped).toContain('MiniMax-M3')
 
     const zai = await scanCatalogModels(FAMILIES.zai, FAMILIES.zai.defaultRoot, 'K',
       (async () => jsonResponse(ZAI_LIVE)) as unknown as typeof fetch)
-    expect(zai.ids).toContain('glm-5.4')
-    expect(zai.ids).toHaveLength(13)
+    // The GLM Coding Plan includes exactly these three, although the endpoint lists 13.
+    expect(zai.ids).toEqual(['glm-5.3', 'glm-5.3-flash', 'glm-5.4'])
+    expect(zai.skipped).toContain('glm-4.5')
+    expect(zai.skipped).toContain('glm-5.2')
   })
 
   it('maps 401/403 to KEY_INVALID and other failures to UPSTREAM', async () => {
@@ -245,6 +250,61 @@ async function settle(controller: ReturnType<typeof createController>, group: Pa
   }
   throw new Error('job did not settle')
 }
+
+describe('plan allowlist and explicit pruning', () => {
+  it('keeps every Qwen Token Plan model the plan documents, and drops nothing extra', async () => {
+    const { ids } = await scanCatalogModels(FAMILIES['qwen-plan'], FAMILIES['qwen-plan'].defaultRoot, 'K',
+      (async () => jsonResponse(QWEN_LIVE)) as unknown as typeof fetch)
+    expect([...ids].sort()).toEqual([
+      'deepseek-v4-flash-0731', 'deepseek-v4-pro', 'deepseek-v4-pro-0813',
+      'deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017',
+      'glm-5.2', 'glm-5.3', 'glm-5.4',
+      'qwen3.6-flash', 'qwen3.7-max', 'qwen3.7-plus', 'qwen3.8-flash', 'qwen3.8-max', 'qwen4-max',
+    ])
+  })
+
+  it('lists configured models the plan does not include, without touching anything', () => {
+    const profile: StoredProviderProfile = {
+      apiKeyEnv: 'MINIMAX_API_KEY',
+      models: [
+        { id: 'MiniMax-M3', name: 'MiniMax-M3', contextWindow: 1_000_000, maxTokens: 512_000 },
+        { id: 'MiniMax-M4' },
+        { id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' },
+      ],
+    }
+    expect(unsupportedConfiguredIds(FAMILIES.minimax, profile)).toEqual(['MiniMax-M3', 'MiniMax-M2.7'])
+    // Pure inspection: the profile object is untouched.
+    expect(profile.models).toHaveLength(3)
+  })
+
+  it('prunes only the exact IDs requested and preserves every other byte', async () => {
+    const tuned = { id: 'MiniMax-M4', name: 'M4 tuned', contextWindow: 1_000_000, maxTokens: 999 }
+    const h = harness({
+      minimax: {
+        apiKeyEnv: 'MINIMAX_API_KEY',
+        compat: { keepMe: true },
+        models: [tuned, { id: 'MiniMax-M3', name: 'MiniMax-M3' }, { id: 'MiniMax-M2.7' }],
+      },
+    }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
+
+    // Ask to prune M3 only; M2.7 is unsupported too but was not requested, so it must survive.
+    await h.controller.pruneCatalogModels('minimax', ['MiniMax-M3'])
+    const after = h.providers().minimax!
+    expect(after.models!.map((m) => m.id)).toEqual(['MiniMax-M4', 'MiniMax-M2.7'])
+    expect(after.models![0]).toEqual(tuned)
+    expect(after.apiKeyEnv).toBe('MINIMAX_API_KEY')
+    expect(after.compat).toEqual({ keepMe: true })
+    await h.controller.disposeAsync()
+  })
+
+  it('refuses to prune a model the plan actually supports', async () => {
+    const h = harness({ minimax: { models: [{ id: 'MiniMax-M4' }] } }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
+    await h.controller.pruneCatalogModels('minimax', ['MiniMax-M4'])
+    expect(h.providers().minimax!.models!.map((m) => m.id)).toEqual(['MiniMax-M4'])
+    expect(h.writes).toEqual([])
+    await h.controller.disposeAsync()
+  })
+})
 
 describe('controller catalog scan', () => {
   it('appends MiniMax-M4 without disturbing the existing tuned rows', async () => {

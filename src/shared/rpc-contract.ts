@@ -478,6 +478,22 @@ export function parseStartConnectRequest(value: unknown): StartConnectRequest {
   }
 }
 
+export interface PruneCatalogRequest {
+  group: GroupId
+  ids: string[]
+}
+
+export function parsePruneCatalogRequest(value: unknown): PruneCatalogRequest {
+  if (!isRecord(value) || !isGroupId(value.group) || !Array.isArray(value.ids)) {
+    throw new TypeError('Invalid PruneCatalogRequest')
+  }
+  const ids = value.ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+  if (ids.length !== value.ids.length || ids.length > 200) {
+    throw new TypeError('Invalid PruneCatalogRequest.ids')
+  }
+  return { group: value.group, ids }
+}
+
 export function parseRemoveGroupRequest(value: unknown): RemoveGroupRequest {
   if (!isRecord(value) || !isGroupId(value.group)) {
     throw new TypeError('Invalid RemoveGroupRequest')
@@ -621,6 +637,11 @@ export const STARAPI_REMOTE_INVOCATIONS: readonly InvocationDescriptor[] = [
   directMethod(
     'removeGroup',
     strictCodec(`${PACKAGE_NAME}#RemoveGroupRequest`, parseRemoveGroupRequest),
+    groupStateCodec,
+  ),
+  directMethod(
+    'pruneCatalogModels',
+    strictCodec(`${PACKAGE_NAME}#PruneCatalogRequest`, parsePruneCatalogRequest),
     groupStateCodec,
   ),
   directMethod(

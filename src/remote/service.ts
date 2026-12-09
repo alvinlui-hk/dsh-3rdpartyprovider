@@ -11,6 +11,7 @@ import {
   PACKAGE_NAME,
   parseGroupRequest,
   parseReadUsageRequest,
+  parsePruneCatalogRequest,
   parseRemoveGroupRequest,
   parseStartConnectRequest,
   parseTestModelRequest,
@@ -146,6 +147,11 @@ export class StarapiRemoteService extends TypertRemoteService {
   async removeGroup(request: unknown): Promise<GroupStateView> {
     const parsed = parseRemoveGroupRequest(request)
     return this._controller.removeGroup(parsed.group, parsed.forgetKey === true)
+  }
+
+  async pruneCatalogModels(request: unknown): Promise<GroupStateView> {
+    const parsed = parsePruneCatalogRequest(request)
+    return this._controller.pruneCatalogModels(parsed.group, parsed.ids)
   }
 
   async readUsage(request?: unknown): Promise<UsageSnapshot> {

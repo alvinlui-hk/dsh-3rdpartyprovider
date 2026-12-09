@@ -629,6 +629,7 @@ describe('v2.0.0 new features: hiddenModels, CatalogStore persistence, ProviderB
       'getGroupState',
       'startConnect',
       'removeGroup',
+      'pruneCatalogModels',
       'readUsage',
       'testModel',
       'startGrokSignIn',

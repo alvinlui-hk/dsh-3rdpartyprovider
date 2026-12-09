@@ -518,6 +518,7 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
       getGroupState: async (g) => groups[g],
       startConnect: async (g) => groups[g],
       removeGroup: async (g) => groups[g],
+      pruneCatalogModels: async (g: never) => { throw new Error("not used") },
       startGrokSignIn: async () => {
         signInCalls += 1
         groups['grok-xai'] = {

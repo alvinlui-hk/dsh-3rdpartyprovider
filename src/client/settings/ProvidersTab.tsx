@@ -18,6 +18,7 @@ import {
 } from 'dsh-provider-ui'
 import type { Tone } from 'dsh-provider-ui'
 import { CATALOG_GROUP_IDS, GROUP_META, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
+import { PLAN_SUPPORTED_MODELS } from '../../core/families.js'
 import type {
   CatalogGroupId,
   GatewayId,
@@ -941,6 +942,27 @@ function CatalogProviderCard({
   const addedText =
     !running && state?.job.phase === 'done' && state.job.detail ? state.job.detail : null
 
+  const allow = PLAN_SUPPORTED_MODELS[groupId]
+  const unsupported = allow
+    ? (state?.models ?? []).map((m) => m.id).filter((id) => !allow.has(id))
+    : []
+
+  const prune = async () => {
+    if (busy || running || unsupported.length === 0) return
+    // Explicit confirmation naming every model that will be removed.
+    if (!window.confirm(t('catalog.pruneConfirm', { count: unsupported.length, ids: unsupported.join('\n') }))) return
+    setBusy(true)
+    setLocalError(null)
+    try {
+      const next = await api.pruneCatalogModels(groupId, unsupported)
+      if (aliveRef.current) onStateUpdated(next)
+    } catch (err) {
+      if (aliveRef.current) setLocalError(formatErrorText(t, err, meta.relayLabel))
+    } finally {
+      if (aliveRef.current) setBusy(false)
+    }
+  }
+
   return (
     <Card as="article" active={configured && keySet} data-testid={`catalog-card-${groupId}`}>
       <div style={{ display: 'grid', gap: '10px' }}>
@@ -972,7 +994,22 @@ function CatalogProviderCard({
           >
             {running ? t('catalog.scanning') : t('catalog.scan')}
           </Button>
+          {unsupported.length > 0 ? (
+            <Button
+              disabled={busy || running}
+              onClick={() => { void prune() }}
+              data-testid={`catalog-prune-${groupId}`}
+            >
+              {t('catalog.prune', { count: unsupported.length })}
+            </Button>
+          ) : null}
         </Row>
+
+        {unsupported.length > 0 ? (
+          <Notice kind="warn">
+            {t('catalog.unsupportedHint', { count: unsupported.length, ids: unsupported.join(', ') })}
+          </Notice>
+        ) : null}
 
         <span className="dpui-field-desc">{t('catalog.appendOnlyHint')}</span>
       </div>
