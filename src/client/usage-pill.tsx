@@ -334,18 +334,28 @@ export function ThirdPartyUsagePill({
   const isPlan = gateway === 'qwen' || gateway === 'zai' || gateway === 'minimax'
   if (isPlan) {
     const plan = (data?.subscription ?? null) as Record<string, unknown> | null
+    const finiteField = (raw: unknown): number | undefined => {
+      if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined
+      if (typeof raw === 'string') {
+        const trimmed = raw.trim()
+        if (!trimmed) return undefined
+        const parsed = Number(trimmed)
+        return Number.isFinite(parsed) ? parsed : undefined
+      }
+      return undefined
+    }
     const usedOf = (key: string): number | undefined => {
-      const n = Number(plan?.[key])
-      return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : undefined
+      const n = finiteField(plan?.[key])
+      return n !== undefined ? Math.max(0, Math.min(100, n)) : undefined
     }
     const resetOf = (key: string): string | undefined => {
       const v = plan?.[key]
       return typeof v === 'string' && v.length > 0 ? v : undefined
     }
     const countOf = (usedKey: string, totalKey: string): string => {
-      const u = Number(plan?.[usedKey])
-      const tot = Number(plan?.[totalKey])
-      return Number.isFinite(u) && Number.isFinite(tot) && tot > 0
+      const u = finiteField(plan?.[usedKey])
+      const tot = finiteField(plan?.[totalKey])
+      return u !== undefined && tot !== undefined && tot > 0
         ? `${u.toLocaleString()} / ${tot.toLocaleString()}`
         : ''
     }
@@ -398,7 +408,15 @@ export function ThirdPartyUsagePill({
       >
         <div style={{ display: 'grid', gap: '10px' }}>
           {bars.length === 0 ? (
-            <Notice kind="warn">{planFailed ? t('usage.failed') : t('usage.unknown')}</Notice>
+            <Notice kind="warn">
+              {planFailed
+                ? data?.error?.code === 'PLAN_NO_KEY'
+                  ? t('plan.noKey')
+                  : data?.error?.code && t(`plan.err.${data.error.code}`) !== `plan.err.${data.error.code}`
+                    ? t(`plan.err.${data.error.code}`)
+                    : t('usage.failed')
+                : t('usage.unknown')}
+            </Notice>
           ) : bars.map((b) => (
             <div key={b.key} style={{ display: 'grid', gap: '4px' }}>
               <KeyValueRow label={b.label} value={`${Math.round(b.remaining)}%${suffix}`} />
@@ -413,14 +431,14 @@ export function ThirdPartyUsagePill({
               ) : null}
             </div>
           ))}
-          {gateway === 'zai' && Number.isFinite(Number(plan?.searchesTotal)) ? (
+          {gateway === 'zai' && finiteField(plan?.searchesTotal) !== undefined ? (
             <KeyValueRow
               label={t('plan.searchesLabel')}
-              value={`${Number(plan?.searchesUsed ?? 0).toLocaleString()} / ${Number(plan?.searchesTotal).toLocaleString()}`}
+              value={`${(finiteField(plan?.searchesUsed) ?? 0).toLocaleString()} / ${finiteField(plan?.searchesTotal)!.toLocaleString()}`}
             />
           ) : null}
-          {gateway === 'qwen' && Number.isFinite(Number(plan?.remainingDays)) ? (
-            <KeyValueRow label={t('plan.daysLabel')} value={String(Number(plan?.remainingDays))} />
+          {gateway === 'qwen' && finiteField(plan?.remainingDays) !== undefined ? (
+            <KeyValueRow label={t('plan.daysLabel')} value={String(finiteField(plan?.remainingDays)!)} />
           ) : null}
         </div>
       </ComposerQuotaPill>
@@ -450,7 +468,7 @@ export function ThirdPartyUsagePill({
       : failed
         ? 'error'
         : sub
-          ? resolveQuotaTone(sub.percent)
+          ? resolveQuotaTone(Math.max(0, 100 - sub.percent))
           : 'default'
     : resolveBalanceTone(data)
 

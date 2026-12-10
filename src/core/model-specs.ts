@@ -20,8 +20,8 @@
  * Effort ladders list only levels that behave **differently** (the models.dev convention), not every
  * value an API merely accepts: several vendors return 200 for anything and silently map it.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { writeAtomicText } from '../storage/atomic-json.js'
 import { PLAN_SUPPORTED_MODELS } from './families.js'
 import type { StoredModelLike } from './families.js'
 
@@ -142,10 +142,16 @@ export function specFromModelsDev(row: unknown): ModelSpec | undefined {
   const maxTokens = positiveInt(m.limit?.output)
   const input = modalities(m.modalities?.input)
   // Only a reasoning model gets a ladder; a non-reasoning row with a stale options blob must not.
+  // Match `type === 'effort'` explicitly (like scripts/update-model-specs.mjs) so non-effort option
+  // descriptors (e.g. budget/format) in live models.dev responses are never mistaken for effort tiers.
   const options = m.reasoning === true && Array.isArray(m.reasoning_options) ? m.reasoning_options : []
-  const effort = options
-    .map((o) => (o !== null && typeof o === 'object' ? (o as { type?: unknown; values?: unknown }).values : undefined))
-    .find((v) => Array.isArray(v) && v.length > 0)
+  const optionObjects = options.filter(
+    (o): o is { type?: unknown; values?: unknown } => o !== null && typeof o === 'object',
+  )
+  const effortDescriptor =
+    optionObjects.find((o) => o.type === 'effort' && Array.isArray(o.values) && o.values.length > 0)
+    ?? optionObjects.find((o) => o.type === undefined && Array.isArray(o.values) && o.values.length > 0)
+  const effort = effortDescriptor?.values
   const reasoningEfforts = Array.isArray(effort) ? ladderFromValues(effort) : undefined
   if (contextWindow === undefined && maxTokens === undefined && input === undefined && reasoningEfforts === undefined) {
     return undefined
@@ -298,7 +304,11 @@ export class ModelsDevSource implements ModelSpecSource {
 
   async knownIds(groupId: SpecGroupId): Promise<readonly string[]> {
     const table = await this._table(groupId)
-    return [...table.keys()]
+    const ids = new Set<string>(table.keys())
+    for (const id of Object.keys(SPEC_EXCEPTIONS[groupId] ?? {})) {
+      ids.add(id)
+    }
+    return [...ids]
   }
 
   async spec(groupId: SpecGroupId, modelId: string): Promise<ModelSpec | undefined> {
@@ -372,8 +382,14 @@ export class ModelsDevSource implements ModelSpecSource {
         this._lastError = `http_${response.status}`
         return undefined
       }
+      const declaredBytes = Number.parseInt(response.headers?.get?.('content-length') ?? '', 10)
+      if (Number.isSafeInteger(declaredBytes) && declaredBytes > MODELS_DEV_MAX_BYTES) {
+        await response.body?.cancel?.().catch(() => undefined)
+        this._lastError = 'too_large'
+        return undefined
+      }
       const text = await response.text()
-      if (text.length > MODELS_DEV_MAX_BYTES) {
+      if (Buffer.byteLength(text, 'utf8') > MODELS_DEV_MAX_BYTES) {
         this._lastError = 'too_large'
         return undefined
       }
@@ -395,8 +411,8 @@ export class ModelsDevSource implements ModelSpecSource {
   private async _readCache(cachePath: string, freshBefore: number | undefined): Promise<unknown> {
     try {
       const raw = await readFile(cachePath, 'utf8')
-      const parsed = JSON.parse(raw) as Partial<CacheEnvelope>
-      if (parsed === null || typeof parsed !== 'object' || typeof parsed.fetchedAt !== 'number') return undefined
+      const parsed: unknown = JSON.parse(raw)
+      if (!isRecord(parsed) || typeof parsed.fetchedAt !== 'number' || !isRecord(parsed.doc)) return undefined
       if (freshBefore !== undefined && !(parsed.fetchedAt <= freshBefore && parsed.fetchedAt > freshBefore - MODELS_DEV_TTL_MS)) {
         return undefined
       }
@@ -407,9 +423,8 @@ export class ModelsDevSource implements ModelSpecSource {
   }
 
   private async _writeCache(cachePath: string, doc: unknown): Promise<void> {
-    await mkdir(dirname(cachePath), { recursive: true })
     const envelope: CacheEnvelope = { fetchedAt: (this._options.now ?? Date.now)(), doc }
-    await writeFile(cachePath, JSON.stringify(envelope), 'utf8')
+    await writeAtomicText(cachePath, JSON.stringify(envelope))
   }
 }
 

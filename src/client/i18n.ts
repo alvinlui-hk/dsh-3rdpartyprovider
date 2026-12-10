@@ -170,6 +170,7 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'models.sync.skippedRepair': '需要修復，hiddenModels 暫時唔生效（{reasons}）',
   'models.sync.skippedRunning': '偵測緊，完成之後先同步',
   'models.sync.skippedNoEditor': '呢個 profile 冇 config editor，改唔到模型清單',
+  'models.sync.skippedCatalogProtected': '內置供應商保護：不可全部隱藏（否則會刪除 DSH 內置路由設定），請至少保留顯示 1 個模型',
   'models.sync.pending': '未同步',
 
   'test.title': '快速測試調用',
@@ -526,6 +527,7 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'models.sync.skippedRepair': 'Needs repair; hiddenModels is not applied yet ({reasons})',
   'models.sync.skippedRunning': 'Detecting; will sync when done',
   'models.sync.skippedNoEditor': 'This profile has no config editor, so the model list cannot be changed',
+  'models.sync.skippedCatalogProtected': 'Built-in provider protected: cannot hide every model without deleting its DSH route; keep at least 1 visible',
   'models.sync.pending': 'Not synced yet',
 
   'test.title': 'Quick test call',
@@ -793,13 +795,14 @@ export function formatTokens(value: number | null | undefined): string {
   const numeric = Number(value)
   if (!Number.isFinite(numeric) || numeric <= 0) return '—'
   if (numeric >= 1_000_000 && numeric % 1_000_000 === 0) return `${numeric / 1_000_000}M`
+  if (numeric >= 1_048_576 && numeric % 1_048_576 === 0) return `${numeric / 1_048_576}M`
   return numeric >= 1_000 ? `${Math.round(numeric / 1_000)}K` : String(numeric)
 }
 
 /** Format relay balance value (`$12.35` for USD, otherwise `12.35 unit`). */
 export function formatBalance(balance: number | null | undefined, unit: string | null | undefined): string {
   if (typeof balance !== 'number' || !Number.isFinite(balance)) return '—'
-  const rounded = Math.abs(balance) >= 100 ? balance.toFixed(2) : balance.toFixed(2)
+  const rounded = balance.toFixed(2)
   const normalizedUnit = (unit ?? '').trim().toUpperCase()
   if (normalizedUnit === 'USD' || normalizedUnit === '$') {
     return `$${rounded}`

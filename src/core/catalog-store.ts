@@ -165,10 +165,14 @@ export class CatalogStore {
         added = true
       }
     }
-    if (added) {
+    const nextPreserved = stripModelsFromProfile(profile)
+    const modelsChanged = added || JSON.stringify(merged) !== JSON.stringify(existing.models)
+    const preservedChanged =
+      nextPreserved !== undefined && JSON.stringify(nextPreserved) !== JSON.stringify(existing.preservedProfile)
+    if (modelsChanged || preservedChanged) {
       existing.models = merged
-      const preserved = stripModelsFromProfile(profile)
-      if (preserved) existing.preservedProfile = preserved
+      if (nextPreserved) existing.preservedProfile = nextPreserved
+      existing.updatedAt = Date.now()
       this.flush()
     }
     return merged

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "3rdPartyProvider for DSH",
-    "description": "Manage third-party model relays and subscriptions from Settings → 3rdPartyProvider: paste API keys, sign in with SuperGrok / X Premium, or manage Google Antigravity (ACP) accounts, with automatic model and thinking-level detection, model visibility toggles, and a live balance/quota pill beside the composer. Supports StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, Grok (xAI), and Google Antigravity (ACP)."
+    "description": "Manage third-party model relays and subscriptions from Settings → 3rdPartyProvider: paste API keys, sign in with SuperGrok / X Premium, manage Google Antigravity (ACP) accounts, or scan live models, auto-fill verified specs, and track quota on built-in coding plans, with model visibility toggles and a live balance/quota pill beside the composer. Supports StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, Grok (xAI), Google Antigravity (ACP), Qwen Token Plan, Z.ai GLM Coding Plan, and MiniMax Coding Plan."
   }
 }

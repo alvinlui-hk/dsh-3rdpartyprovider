@@ -10,6 +10,7 @@
  *   3. 主家族词元匹配组名/描述（`family-fallback`，无独立组时透明回退至所属主家族组）
  *   4. 未命中返回 `undefined`。
  */
+import { canonicalHiddenModels } from './rpc-contract.js'
 import type { QuotaBucket, QuotaSnapshot } from './rpc-contract.js'
 
 const TIER_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i
@@ -84,17 +85,7 @@ export function compareModelDisplayGroups(a: ModelDisplayGroup, b: ModelDisplayG
   return a.name.localeCompare(b.name)
 }
 
-/** 规范化隐藏模型列表：去空白、去重、字典序排序，确保脏值比较与序列化稳定。 */
-export function canonicalHiddenModels(input: unknown): string[] {
-  if (!Array.isArray(input)) return []
-  const unique = new Set<string>()
-  for (const item of input) {
-    if (typeof item !== 'string') continue
-    const trimmed = item.trim()
-    if (trimmed) unique.add(trimmed)
-  }
-  return [...unique].sort()
-}
+export { canonicalHiddenModels }
 
 export function sameHiddenModels(a: unknown, b: unknown): boolean {
   const left = canonicalHiddenModels(a)

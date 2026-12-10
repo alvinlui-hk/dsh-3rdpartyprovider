@@ -28,6 +28,7 @@ export function redact(value: unknown, extraSecrets: readonly string[] = []): st
   }
   return out
     .replace(/sk[-_][A-Za-z0-9._-]{6,}/g, 'sk-REDACTED')
+    .replace(/xai-[A-Za-z0-9._-]{6,}/g, 'xai-REDACTED')
     .replace(/(Bearer\s+)\S+/gi, '$1REDACTED')
     .slice(0, 300)
 }

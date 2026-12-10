@@ -49,6 +49,8 @@ export {
   KNOWN_CODEX,
   KNOWN_RC_CODEX,
   NON_CHAT_MODEL,
+  PLAN_SUPPORTED_MODELS,
+  planSupports,
   RC_CODEX_TOOL_MODEL,
   rcCodexRepairReasons,
   rcRepairReasons,

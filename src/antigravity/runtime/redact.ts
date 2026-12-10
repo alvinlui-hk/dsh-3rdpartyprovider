@@ -59,6 +59,9 @@ const QUOTED_SENSITIVE_PAIR = new RegExp(
 /** `Authorization: Bearer <token>` / `Bearer <token>` 形态的凭据值。 */
 const BEARER_TOKEN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
 
+/** 结构化供应商与 Google OAuth 裸令牌前缀（`sk-...`、`sk_...`、`xai-...`、`ya29....`、`1//...`）。 */
+const PREFIXED_API_TOKEN = /\b(sk[-_]|xai-|ya29\.|1\/\/)[A-Za-z0-9._~+/=-]{8,}/g
+
 /** 打码占位符；刻意不可反推原值。 */
 const MASK = '***'
 
@@ -71,4 +74,5 @@ export function redactSensitiveText(text: string | undefined | null): string {
     .replace(SENSITIVE_QUERY_PARAM, `$1${MASK}`)
     .replace(BARE_SENSITIVE_PAIR, `$1$2${MASK}`)
     .replace(BEARER_TOKEN, `$1${MASK}`)
+    .replace(PREFIXED_API_TOKEN, `$1${MASK}`)
 }

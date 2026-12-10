@@ -2,6 +2,35 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.4.2 — 2026-12-10
+
+Full-codebase audit, data-loss & security hardening, quota display fixes, and operational optimizations across relay, Grok, coding-plan, and Antigravity (ACP) modules.
+
+### Fixed
+
+- **Built-in catalog providers (`qwen-token-plan`, `zai`, `minimax`) can never lose their DSH route config.** Hiding 100% of models during a scan, spec fill, or prune — or pruning 100% of off-plan custom models — no longer triggers `removeProfile()`. Off-plan pruning clears only `profile.models` via `clearProfileModels()` while preserving `apiKeyEnv`, `compat`, and `headers`; empty-visible writes throw `CATALOG_PROTECTED` at the backend boundary.
+- **`specFillPending` now converges to `0` after filling specs** on models without upstream reasoning-effort ladders (`qwen3.7-max`, `qwen3.7-plus`, `qwen3.6-flash`).
+- **In-place model metadata & `preservedProfile` persistence**: `CatalogStore.hydrateFromProfile()` now flushes when existing model caps or custom headers change in place, not only when new model IDs are appended.
+- **Coding-plan null-coercion & false exhaustion**: `finiteNumber()` and UI quota readers no longer coerce `null`, `""`, or booleans via `Number(...)` to `0` (preventing `null` MiniMax remaining counters from rendering as `100%` exhausted or absent windows from showing `0%` bars).
+- **Grok (xAI) quota severity tone inversion**: `ThirdPartyUsagePill` and `GrokSubscriptionBar` now pass remaining quota (`100 - sub.percent`) into `resolveQuotaTone()`, so low consumption renders healthy green (`ok`) and high consumption renders amber/red (`warn`/`error`).
+- **Grok non-JSON error handling & billing fallback**: HTML gateway error pages on token refresh or billing fetches now surface structured `StarapiError` diagnostics instead of raw JSON `SyntaxError`s, and empty `creditUsagePercent` strings fall back cleanly to `used / monthlyLimit`.
+- **Advanced settings preservation & malformed root isolation**: Saving **Connection & Advanced** preserves unmanaged `roots` (`qwen-plan`, `zai`, `minimax`) and `antigravity.*` keys (`extraArgs`, timeout knobs); a malformed custom URL in one group no longer crashes `getAllStates()` or blocks sibling group visibility syncs.
+- **Antigravity (ACP) Windows URL opening, client version & session persistence**:
+  - `AGY_CLIENT_INFO.version` resolves `../../../package.json` (`2.4.2`) instead of falling back to `'0.0.0'`.
+  - Windows `openExternalUrl()` validates `http(s):` URLs and invokes `rundll32.exe url.dll,FileProtocolHandler` instead of `cmd /c start`, preventing `&` query-parameter truncation on multi-parameter Google OAuth URLs.
+  - `SessionStore` awaits initial disk load before snapshotting `#entries` in `#enqueue()`, preventing pre-load `set()` calls from overwriting existing persisted entries while coalescing burst writes.
+  - `planExposedTools()` keeps `pwsh`, `todo_write`, and `skill` in the Tier-3 core direct tools set under MCP schema budget overflow.
+
+### Security
+
+- **Bounded async gzip decompression**: `McpToolBridge` `/v1/traces` replaces synchronous unbounded `gunzipSync()` with async `gunzipBounded()` (8 MiB cap, returning HTTP `413` on oversize gzip payloads without blocking the event loop); `installAgyCli` enforces tar entry truncation checks, bounded async gunzip, and default manifest/download `AbortSignal` timeouts.
+- **Expanded secret redaction**: Core, coding-plan, and Antigravity error redactors now scrub underscored `sk_...`, `xai-...`, `ya29....`, and `1//...` tokens across `testModel` stream errors and diagnostic logs.
+
+### Changed
+
+- **Performance & architecture**: `PlanController.readUsage()` coalesces concurrent in-flight quota requests and guards `startLogin()` / `cancelLogin()` async races; `PlanQuotaPanel` pauses background polling on inactive tabs and hidden documents; `PLAN_SUPPORTED_MODELS` moved to `src/shared/rpc-contract.ts` so `src/client/*` has zero `src/core/*` imports; `parseAllStatesResult()` backfills missing catalog/Grok groups when talking to older hosts.
+- Tests: 25 files, 337 tests (+22 in `tests/audit-v241-regressions.test.tsx`).
+
 ## 2.4.1 — 2026-12-10
 
 New models on the three built-in coding-plan providers used to come back from a scan as a bare

@@ -14,8 +14,14 @@ import type { TranslateFn } from '../i18n.js'
 const POLL_MS = 60_000
 
 function num(value: unknown): number | undefined {
-  const n = Number(value)
-  return Number.isFinite(n) ? n : undefined
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return undefined
+    const n = Number(trimmed)
+    return Number.isFinite(n) ? n : undefined
+  }
+  return undefined
 }
 
 function str(value: unknown): string | undefined {
@@ -57,10 +63,12 @@ function Bar({ percent, label, resetAt, used, total }: {
 export function PlanQuotaPanel({
   provider,
   api,
+  active = true,
   t,
 }: {
   provider: PlanProvider
   api: StarapiClientApi
+  active?: boolean
   t: TranslateFn
 }) {
   const [view, setView] = React.useState<PlanUsageView | null>(null)
@@ -88,10 +96,14 @@ export function PlanQuotaPanel({
   }, [api, provider])
 
   React.useEffect(() => {
+    if (!active) return undefined
+    const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
     void load()
-    const timer = setInterval(() => { void load() }, POLL_MS)
+    const timer = setInterval(() => {
+      if (!isHidden()) void load()
+    }, POLL_MS)
     return () => clearInterval(timer)
-  }, [load])
+  }, [active, load])
 
   // While the browser sign-in is pending, poll faster so the card flips as soon as it completes.
   const pending = view?.status === 'pending'
@@ -156,20 +168,24 @@ export function PlanQuotaPanel({
             </>
           ) : (
             <>
-              <Bar
-                label={t('plan.session')}
-                percent={num(usage.sessionPercent)}
-                resetAt={str(usage.sessionResetAt)}
-                used={num(usage.sessionUsed)}
-                total={num(usage.sessionTotal)}
-              />
-              <Bar
-                label={t('plan.week')}
-                percent={num(usage.weekPercent)}
-                resetAt={str(usage.weekResetAt)}
-                used={num(usage.weekUsed)}
-                total={num(usage.weekTotal)}
-              />
+              {num(usage.sessionPercent) !== undefined ? (
+                <Bar
+                  label={t('plan.session')}
+                  percent={num(usage.sessionPercent)}
+                  resetAt={str(usage.sessionResetAt)}
+                  used={num(usage.sessionUsed)}
+                  total={num(usage.sessionTotal)}
+                />
+              ) : null}
+              {num(usage.weekPercent) !== undefined ? (
+                <Bar
+                  label={t('plan.week')}
+                  percent={num(usage.weekPercent)}
+                  resetAt={str(usage.weekResetAt)}
+                  used={num(usage.weekUsed)}
+                  total={num(usage.weekTotal)}
+                />
+              ) : null}
               {provider === 'zai' && num(usage.searchesTotal) !== undefined ? (
                 <span className="dpui-field-desc">
                   {t('plan.searches', {

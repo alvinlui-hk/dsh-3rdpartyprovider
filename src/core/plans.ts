@@ -57,8 +57,16 @@ function asObject(value: unknown): Rec | undefined {
 }
 
 function finiteNumber(value: unknown): number | undefined {
-  const numeric = Number(value)
-  return Number.isFinite(numeric) ? numeric : undefined
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed.length === 0) return undefined
+    const numeric = Number(trimmed)
+    return Number.isFinite(numeric) ? numeric : undefined
+  }
+  return undefined
 }
 
 /** Clamp a value that is already a 0–100 percentage. */
@@ -92,7 +100,8 @@ function resetIso(value: unknown): string | undefined {
 /** Redact anything key-shaped before a message can reach a log or the page. */
 export function redactPlanMessage(error: unknown): string {
   return String(error instanceof Error ? error.message : error)
-    .replace(/sk-[A-Za-z0-9._-]{6,}/g, 'sk-REDACTED')
+    .replace(/sk[-_][A-Za-z0-9._-]{6,}/g, 'sk-REDACTED')
+    .replace(/xai-[A-Za-z0-9._-]{6,}/g, 'xai-REDACTED')
     .replace(/(Bearer\s+)\S+/gi, '$1REDACTED')
     .replace(/sec_token=[^&\s]+/gi, 'sec_token=REDACTED')
     .slice(0, 180)

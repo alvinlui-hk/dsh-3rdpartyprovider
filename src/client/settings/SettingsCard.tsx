@@ -83,6 +83,8 @@ export function ThirdPartySettingsCard({
   const desiredHiddenRef = React.useRef<string[]>([])
   const hiddenFlushingRef = React.useRef(false)
   const advBaselineRef = React.useRef<AdvancedSettingsDraft>(DEFAULT_ADVANCED)
+  const rawRootsRef = React.useRef<Record<string, unknown>>({})
+  const rawAgyRef = React.useRef<Record<string, unknown>>({})
   const matchedNsRef = React.useRef<string | null>(null)
   const revisionRef = React.useRef<number | null>(null)
   const writableRef = React.useRef(false)
@@ -180,6 +182,15 @@ export function ThirdPartySettingsCard({
         desiredHiddenRef.current = hidden
         setHiddenDraft(hidden)
       }
+
+      rawRootsRef.current =
+        ns?.value?.roots !== null && typeof ns?.value?.roots === 'object' && !Array.isArray(ns.value.roots)
+          ? { ...(ns.value.roots as Record<string, unknown>) }
+          : {}
+      rawAgyRef.current =
+        ns?.value?.antigravity !== null && typeof ns?.value?.antigravity === 'object' && !Array.isArray(ns.value.antigravity)
+          ? { ...(ns.value.antigravity as Record<string, unknown>) }
+          : {}
 
       const nextAdv = extractAdvancedSettings(ns?.value)
       const prevAdv = advBaselineRef.current
@@ -372,6 +383,10 @@ export function ThirdPartySettingsCard({
       'rc-claude': advDraft.roots['rc-claude'].trim(),
       'rc-codex': advDraft.roots['rc-codex'].trim(),
     }
+    const mergedRoots = {
+      ...rawRootsRef.current,
+      ...nextRoots,
+    }
 
     const nextAgy = {
       proxyUrl: advDraft.antigravity.proxyUrl.trim(),
@@ -379,6 +394,10 @@ export function ThirdPartySettingsCard({
       resumeSessions: advDraft.antigravity.resumeSessions,
       idleRecycleMs: idleParsed,
       cancelGraceMs: graceParsed,
+    }
+    const mergedAgy = {
+      ...rawAgyRef.current,
+      ...nextAgy,
     }
 
     const agyChanged =
@@ -389,13 +408,13 @@ export function ThirdPartySettingsCard({
       || advDraft.antigravity.cancelGraceMs.trim() !== advBaseline.antigravity.cancelGraceMs.trim()
 
     const ops: Array<{ op: 'set'; path: string[]; value: unknown }> = [
-      { op: 'set', path: ['roots'], value: nextRoots },
+      { op: 'set', path: ['roots'], value: mergedRoots },
       { op: 'set', path: ['baseURL'], value: '' },
       { op: 'set', path: ['usagePillEnabled'], value: advDraft.usagePillEnabled },
       { op: 'set', path: ['usagePollMinutes'], value: pollParsed },
       { op: 'set', path: ['probeTimeoutMs'], value: timeoutParsed },
       { op: 'set', path: ['probeBudgetMs'], value: budgetParsed },
-      ...(agyChanged ? [{ op: 'set' as const, path: ['antigravity'], value: nextAgy }] : []),
+      ...(agyChanged ? [{ op: 'set' as const, path: ['antigravity'], value: mergedAgy }] : []),
     ]
 
     setSaving(true)
@@ -515,7 +534,13 @@ export function ThirdPartySettingsCard({
           content: (
             <>
               {statesError ? <Notice kind="error">{statesError}</Notice> : null}
-              <CatalogProvidersTab groups={groups} api={api} onGroupUpdated={handleGroupUpdated} t={t} />
+              <CatalogProvidersTab
+                groups={groups}
+                api={api}
+                active={tab === 'catalog'}
+                onGroupUpdated={handleGroupUpdated}
+                t={t}
+              />
             </>
           ),
         },

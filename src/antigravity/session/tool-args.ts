@@ -202,7 +202,8 @@ const COMPACT_STEPS: ReadonlyArray<{ readonly toolDesc: number; readonly propDes
 
 /** 高频核心工具：溢出路由时最后才考虑折叠，优先保留为一等直出工具。 */
 const CORE_DIRECT_TOOL_NAMES = new Set([
-  'bash', 'read', 'write', 'edit', 'glob', 'grep', 'read_image',
+  'bash', 'pwsh', 'read', 'write', 'edit', 'glob', 'grep', 'read_image',
+  'todo_write', 'skill',
   'ask_user_question', 'subagent', 'subagent_fork', 'list_agents', 'send_message', 'wait_agent',
   'web_search', 'web_fetch', 'working_directory', 'present',
   'job_list', 'job_output', 'job_kill',

@@ -85,6 +85,8 @@ export interface ProviderBackend {
     visibleModels: readonly StoredModelLike[],
     preservedBase?: StoredProviderProfile,
   ): Promise<void>
+  /** Built-in catalog providers: drop `profile.models` without deleting the provider entry itself. */
+  clearProfileModels?(family: FamilyDefinition): Promise<boolean>
   removeProfile(family: FamilyDefinition): Promise<boolean>
   isRouteReady(family: FamilyDefinition, profile: StoredProviderProfile | undefined): Promise<boolean>
 }
@@ -161,7 +163,14 @@ export class PiAiProviderBackend implements ProviderBackend {
     // `llm-pi-ai` rejects a hand-declared route with `models: []` ("resolves no models").
     // When every model in a connected group is temporarily hidden, omit the route from
     // `llm-pi-ai` while keeping its full catalog & preserved fields in `CatalogStore`.
+    // Built-in `catalog-key` providers belong to DSH itself: never delete their provider profile!
     if (visibleModels.length === 0) {
+      if (family.authKind === 'catalog-key') {
+        throw new StarapiError(
+          'CATALOG_PROTECTED',
+          `cannot write an empty model list to built-in provider ${family.providerId}`,
+        )
+      }
       await this.removeProfile(family)
       return
     }
@@ -183,6 +192,21 @@ export class PiAiProviderBackend implements ProviderBackend {
           `(expected ${intended.length} models, found ${applied.length})`,
       )
     }
+  }
+
+  async clearProfileModels(family: FamilyDefinition): Promise<boolean> {
+    const existing = this.readProfile(family)
+    if (existing === undefined || existing.models === undefined) return false
+    await this.editProviders((current) => {
+      const providers = { ...(current.providers ?? {}) }
+      const live = providers[family.providerId]
+      if (!live || typeof live !== 'object') return current
+      const next: StoredProviderProfile = { ...live }
+      delete next.models
+      providers[family.providerId] = next
+      return { ...current, providers }
+    })
+    return true
   }
 
   async removeProfile(family: FamilyDefinition): Promise<boolean> {

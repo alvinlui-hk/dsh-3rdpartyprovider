@@ -131,12 +131,26 @@ const TEST_TIMEOUT_MS = 120_000
 const DUPLICATE_ADAPTER_CONFLICT_MESSAGE =
   '偵測到獨立版 dsh-bundle-antigravity-acp 仍在運行並佔用 antigravity-acp 路由；請先在插件頁停用或移除舊插件並重啟 DSH。'
 
-function openExternalUrl(subprocess: SubprocessRuntime, url: string): Promise<boolean> {
+export function openExternalUrl(
+  subprocess: SubprocessRuntime,
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return Promise.resolve(false)
+    }
+  } catch {
+    return Promise.resolve(false)
+  }
+  // On Windows, `rundll32.exe url.dll,FileProtocolHandler <url>` invokes ShellExecute directly
+  // without spawning `cmd.exe`, preventing `&` query-parameter truncation and shell metacharacter hazards.
   const argv =
-    process.platform === 'darwin'
+    platform === 'darwin'
       ? ['open', url]
-      : process.platform === 'win32'
-        ? ['cmd', '/c', 'start', '', url]
+      : platform === 'win32'
+        ? ['rundll32.exe', 'url.dll,FileProtocolHandler', url]
         : ['xdg-open', url]
   return new Promise((resolve) => {
     try {
@@ -1081,17 +1095,31 @@ export class AntigravityHostController {
     let thought = false
     let finish: { kind?: string; failure?: { code?: string; message?: string } } | undefined
 
-    for await (const chunk of llm.stream({
-      provider: AGY_PROVIDER_ID,
-      model: req.model,
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word: pong' }] }],
-      maxTokens: 2_048,
-      ...(effectiveEffort === undefined ? {} : { reasoningEffort: effectiveEffort }),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
-    })) {
-      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
-      else if (chunk.type === 'reasoning-delta') thought = true
-      else if (chunk.type === 'finish') finish = chunk.reason
+    try {
+      for await (const chunk of llm.stream({
+        provider: AGY_PROVIDER_ID,
+        model: req.model,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word: pong' }] }],
+        maxTokens: 2_048,
+        ...(effectiveEffort === undefined ? {} : { reasoningEffort: effectiveEffort }),
+        signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+      })) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+        else if (chunk.type === 'reasoning-delta') thought = true
+        else if (chunk.type === 'finish') finish = chunk.reason
+      }
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code
+          : 'STREAM_ERROR'
+      finish = {
+        kind: 'error',
+        failure: {
+          code,
+          message: redactSensitiveText(error instanceof Error ? error.message : String(error)),
+        },
+      }
     }
 
     const failed = finish === undefined || finish.kind === 'error' || finish.kind === 'aborted'

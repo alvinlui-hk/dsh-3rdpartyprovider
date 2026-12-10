@@ -74,7 +74,7 @@ export const TEST_TIMEOUT_MS = 120_000
 /** Cap for error text kept in `lastSync` (it is shown in the Settings card). */
 export const SYNC_ERROR_MAX_CHARS = 500
 
-const SECRET_PATTERN = /sk-[A-Za-z0-9_-]{6,}/g
+const SECRET_PATTERN = /sk[-_][A-Za-z0-9._-]{6,}/g
 
 /** Belt-and-braces scrub on top of `redact()` before an error reaches `lastSync`. */
 function syncErrorText(error: unknown): string {
@@ -215,7 +215,13 @@ export class ThirdPartyController {
 
   async getGroupState(group: GroupId): Promise<GroupStateView> {
     const family = FAMILIES[group]
-    const root = this.resolveRoot(family)
+    let root: string
+    try {
+      root = this.resolveRoot(family)
+    } catch {
+      // Never let a malformed custom URL in volatile settings crash getAllStates() and lock out Settings UI.
+      root = family.defaultRoot
+    }
     const profile = this._backend.readProfile(family)
     const allCatalogModels = this._catalog.hydrateFromProfile(group, profile)
     const savedCatalog = this._catalog.get(group)
@@ -467,7 +473,14 @@ export class ThirdPartyController {
         const visible = plan.value.filter(
           (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
         )
-        await this._backend.writeModels(family, root, visible, liveProfile)
+        if (visible.length === 0) {
+          this.recordSync(family.id, 'rpc', 'skipped:catalog-protected', {
+            visible: 0,
+            total: plan.value.length,
+          })
+        } else {
+          await this._backend.writeModels(family, root, visible, liveProfile)
+        }
       }
 
       this.invalidateUsageCache(family.gateway)
@@ -645,7 +658,7 @@ export class ThirdPartyController {
     const percents = [
       usage.monthPercent, usage.fiveHourPercent, usage.weekPercent,
       usage.sessionPercent,
-    ].map((v) => Number(v)).filter((v) => Number.isFinite(v))
+    ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
     const worst = percents.length > 0 ? Math.max(...percents) : undefined
     const base = {
       gateway: family.gateway,
@@ -684,6 +697,12 @@ export class ThirdPartyController {
     const visible = value.filter(
       (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
     )
+    if (visible.length === 0) {
+      throw new StarapiError(
+        'CATALOG_PROTECTED',
+        `${family.displayName} is a built-in DSH provider; unhide at least one model before updating its route`,
+      )
+    }
     await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
     // Refresh the cached rows too, otherwise the Models tab keeps showing the bare version.
     const current = this._catalog.get(group)
@@ -734,15 +753,37 @@ export class ThirdPartyController {
     )
     // Only rewrite the route when it actually still contains a targeted row.
     if (kept.length !== raw.length) {
-      await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
+      if (kept.length === 0) {
+        // Every custom model was off-plan: drop only `profile.models` so DSH falls back to its built-in
+        // catalog while keeping the user's `apiKeyEnv`, `compat`, and `headers` untouched.
+        if (typeof this._backend.clearProfileModels === 'function') {
+          await this._backend.clearProfileModels(family)
+        } else {
+          throw new StarapiError(
+            'CATALOG_PROTECTED',
+            `${family.displayName} is a built-in DSH provider; cannot remove its route entry`,
+          )
+        }
+      } else if (visible.length === 0) {
+        throw new StarapiError(
+          'CATALOG_PROTECTED',
+          `${family.displayName} is a built-in DSH provider; unhide at least one supported model before pruning`,
+        )
+      } else {
+        await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
+      }
     }
     // Drop them from the catalog too: hydrateFromProfile deliberately retains hidden models so they
     // can be re-shown, which would otherwise resurrect the pruned rows in the card forever.
     this._catalog.removeModels(group, [...target])
     const catalogKept = (this._catalog.get(group)?.models ?? kept) as BuiltModelEntry[]
-    this._catalog.setConnected(group, catalogKept, this._catalog.get(group)?.report ?? {
-      at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false,
-    }, profile)
+    if (catalogKept.length === 0) {
+      this._catalog.remove(group)
+    } else {
+      this._catalog.setConnected(group, catalogKept, this._catalog.get(group)?.report ?? {
+        at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false,
+      }, this._backend.readProfile(family) ?? profile)
+    }
     // Any leftover hide keys for the removed IDs are inert; they are left alone rather than
     // rewriting settings from here (that path belongs to the settings editor).
     this._ctx.logger?.info?.(`starapi: pruned ${target.size} unsupported model(s) from ${family.providerId}`)
@@ -819,15 +860,15 @@ export class ThirdPartyController {
           (m): m is StoredModelLike & { id: string } =>
             typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
         )
-        const root = this.resolveRoot(family)
-        const expectedBaseUrl = family.managedBaseUrl(root)
         const currentIds = (liveProfile?.models ?? []).map((m) => m.id).join('\0')
         const nextIds = visible.map((m) => m.id).join('\0')
 
         const counts = { visible: visible.length, total: allModels.length }
 
-        // Per-group isolation: one failing route must not block the other three.
+        // Per-group isolation: one failing route (including a malformed custom root URL) must not block the others.
         try {
+          const root = this.resolveRoot(family)
+          const expectedBaseUrl = family.managedBaseUrl(root)
           if (visible.length === 0 && family.authKind === 'catalog-key') {
             // Removing the route would delete a provider the user configured in DSH itself
             // (its apiKeyEnv and hand-tuned models). Refuse instead of destroying it.
@@ -897,6 +938,7 @@ export class ThirdPartyController {
       /* already settled */
     }
     void this._antigravity?.dispose().catch(() => undefined)
+    void this._plans?.disposeAsync().catch(() => undefined)
   }
 
   async disposeAsync(): Promise<void> {
@@ -907,16 +949,23 @@ export class ThirdPartyController {
     } catch {
       /* already settled */
     }
-    await this._antigravity?.dispose()
-    await this._plans?.disposeAsync()
+    try {
+      await this._antigravity?.dispose()
+    } finally {
+      await this._plans?.disposeAsync()
+    }
   }
 
   invalidateUsageCache(gateway?: GatewayId): void {
     if (!gateway) {
       this._usageCache.clear()
+      this._plans?.invalidate()
       return
     }
     this._usageCache.delete(gateway)
+    if (gateway === 'qwen' || gateway === 'zai' || gateway === 'minimax') {
+      this._plans?.invalidate(gateway)
+    }
   }
 
   private async resolveGroupForUsage(req?: ReadUsageRequest): Promise<{ family: FamilyDefinition; key: string } | { family: FamilyDefinition; key: undefined }> {
@@ -1151,17 +1200,31 @@ export class ThirdPartyController {
     let thought = false
     let finish: { kind?: string; failure?: { code?: string; message?: string } } | undefined
 
-    for await (const chunk of llm.stream({
-      provider: family.providerId,
-      model: req.model,
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word: pong' }] }],
-      maxTokens: 2_048,
-      ...(req.effort === undefined ? {} : { reasoningEffort: req.effort }),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
-    })) {
-      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
-      else if (chunk.type === 'reasoning-delta') thought = true
-      else if (chunk.type === 'finish') finish = chunk.reason
+    try {
+      for await (const chunk of llm.stream({
+        provider: family.providerId,
+        model: req.model,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word: pong' }] }],
+        maxTokens: 2_048,
+        ...(req.effort === undefined ? {} : { reasoningEffort: req.effort }),
+        signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+      })) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+        else if (chunk.type === 'reasoning-delta') thought = true
+        else if (chunk.type === 'finish') finish = chunk.reason
+      }
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code
+          : 'STREAM_ERROR'
+      finish = {
+        kind: 'error',
+        failure: {
+          code,
+          message: redact(error, secrets),
+        },
+      }
     }
 
     const failed = finish === undefined || finish.kind === 'error' || finish.kind === 'aborted'

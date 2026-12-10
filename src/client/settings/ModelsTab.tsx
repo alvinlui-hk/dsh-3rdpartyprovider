@@ -136,7 +136,9 @@ function QuickTestCard({
   if (activeGroups.length === 0) return null
 
   const usesModelDefaultEffort =
-    selectedGroup === AGY_PROVIDER_ID || GROUP_META[selectedGroup].authKind === 'oauth'
+    selectedGroup === AGY_PROVIDER_ID
+    || GROUP_META[selectedGroup].authKind === 'oauth'
+    || GROUP_META[selectedGroup].authKind === 'catalog-key'
 
   const runTest = async () => {
     if (!selectedModel || testing) return
@@ -294,6 +296,8 @@ export function syncStatusText(
       return { text: t('models.sync.skippedRunning'), problem: true }
     case 'skipped:no-editor':
       return { text: t('models.sync.skippedNoEditor'), problem: true }
+    case 'skipped:catalog-protected':
+      return { text: t('models.sync.skippedCatalogProtected'), problem: true }
     default:
       return { text: t('models.sync.pending'), problem: false }
   }

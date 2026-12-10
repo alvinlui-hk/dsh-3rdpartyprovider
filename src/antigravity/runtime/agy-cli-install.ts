@@ -23,9 +23,23 @@ import { constants } from 'node:fs'
 import { access, chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gunzip as gunzipCallback } from 'node:zlib'
-import { promisify } from 'node:util'
 
-const gunzipAsync = promisify(gunzipCallback)
+function gunzipBounded(input: Uint8Array, maxOutputLength: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    gunzipCallback(input, { maxOutputLength }, (err, out) => {
+      if (err) reject(err)
+      else resolve(out)
+    })
+  })
+}
+
+const MANIFEST_TIMEOUT_MS = 30_000
+const DOWNLOAD_TIMEOUT_MS = 300_000
+
+function withDefaultTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+}
 
 /** 官方 release manifest 的服务端点（与官方 install.sh 的 DOWNLOAD_BASE_URL 一致）。 */
 export const AGY_CLI_MANIFEST_BASE = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app'
@@ -222,8 +236,8 @@ export function extractExecutableFromTar(archive: Uint8Array, candidates: readon
     const size = tarSize(header)
     const typeFlag = String.fromCharCode(header[156] ?? 0)
     const dataStart = offset + TAR_BLOCK
-    if (!Number.isFinite(size) || size < 0) {
-      throw new AgyCliInstallError(AGY_CLI_INSTALL_ERROR.EXTRACT_FAILED, `tar 条目长度非法：${fullName}`)
+    if (!Number.isFinite(size) || size < 0 || dataStart + size > buffer.length) {
+      throw new AgyCliInstallError(AGY_CLI_INSTALL_ERROR.EXTRACT_FAILED, `tar 条目长度非法或归档已截断：${fullName}`)
     }
     // 普通文件且名字匹配 → 取出；把 x 位一并交给调用方 chmod。
     if ((typeFlag === '0' || typeFlag === '\0') && candidates.includes(base)) {
@@ -240,9 +254,10 @@ export function extractExecutableFromTar(archive: Uint8Array, candidates: readon
 /** 抓 manifest；HTTP 非 2xx、JSON 非法都归一成可读错误。 */
 async function fetchManifest(options: AgyCliInstallOptions, target: AgyCliTarget): Promise<AgyCliManifest> {
   const url = assertAgyCliUrl(`${AGY_CLI_MANIFEST_BASE}/manifests/${target.platform}.json`)
+  const signal = withDefaultTimeout(options.signal, MANIFEST_TIMEOUT_MS)
   let response: Response
   try {
-    response = await options.fetchImpl(url, { signal: options.signal, redirect: 'error' } as RequestInit)
+    response = await options.fetchImpl(url, { signal, redirect: 'error' } as RequestInit)
   } catch (error) {
     throw new AgyCliInstallError(
       AGY_CLI_INSTALL_ERROR.MANIFEST_UNAVAILABLE,
@@ -269,9 +284,10 @@ async function download(
   maxBytes: number = MAX_DOWNLOAD_BYTES,
 ): Promise<{ bytes: Buffer; sha512: string }> {
   const url = assertAgyCliUrl(rawUrl)
+  const signal = withDefaultTimeout(options.signal, DOWNLOAD_TIMEOUT_MS)
   let response: Response
   try {
-    response = await options.fetchImpl(url, { signal: options.signal, redirect: 'error' } as RequestInit)
+    response = await options.fetchImpl(url, { signal, redirect: 'error' } as RequestInit)
   } catch (error) {
     throw new AgyCliInstallError(
       AGY_CLI_INSTALL_ERROR.DOWNLOAD_FAILED,
@@ -370,7 +386,16 @@ export async function installAgyCli(options: AgyCliInstallOptions): Promise<AgyC
   options.onStage?.('解包…')
   let executable: Buffer
   if (/\.tar\.gz(\?|$)/i.test(manifest.url)) {
-    const unpacked = await gunzipAsync(payload)
+    let unpacked: Buffer
+    try {
+      unpacked = await gunzipBounded(payload, MAX_DOWNLOAD_BYTES)
+    } catch (error) {
+      throw new AgyCliInstallError(
+        AGY_CLI_INSTALL_ERROR.EXTRACT_FAILED,
+        `解压安装包失败：${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      )
+    }
     executable = extractExecutableFromTar(unpacked, ['agy', 'antigravity'])
   } else {
     executable = payload

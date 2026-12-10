@@ -149,6 +149,41 @@ export function isCatalogGroupId(value: unknown): value is CatalogGroupId {
   return typeof value === 'string' && (CATALOG_GROUP_IDS as readonly string[]).includes(value)
 }
 
+/**
+ * Chat models each subscription plan actually includes, copied from the vendors' own plan pages
+ * (verified 2026-12-09). Shared across Host and Web Client so `src/client/*` never imports `src/core/*`.
+ *
+ * - Qwen Token Plan Individual: https://docs.qwencloud.com/token-plan/personal/token-plan-personal-overview#tpp01-h-models
+ * - Z.ai GLM Coding Plan:       https://docs.z.ai/devpack/overview ("All plans support GLM-5.4, GLM-5.3 and GLM-5.3-Flash")
+ * - MiniMax M Plan:             https://platform.minimax.io/docs/m-plan/intro (LLM row: M4, M3.1 Flash on every tier)
+ */
+export const PLAN_SUPPORTED_MODELS: Readonly<Record<string, ReadonlySet<string>>> = {
+  'qwen-plan': new Set([
+    'qwen4-max',
+    'qwen3.8-max',
+    'qwen3.8-flash',
+    'qwen3.7-max',
+    'qwen3.7-plus',
+    'qwen3.6-flash',
+    'glm-5.4',
+    'glm-5.3',
+    'glm-5.2',
+    'deepseek-v4-pro',
+    'deepseek-v4-pro-0813',
+    'deepseek-v4-flash-0731',
+    'deepseek-v4.1-flash',
+    'deepseek-v4.1-flash-1017',
+  ]),
+  zai: new Set(['glm-5.4', 'glm-5.3', 'glm-5.3-flash']),
+  minimax: new Set(['MiniMax-M4', 'MiniMax-M3.1-Flash']),
+}
+
+/** True when the plan documents this exact model ID as included. Unknown families allow everything. */
+export function planSupports(groupId: string, modelId: string): boolean {
+  const allow = PLAN_SUPPORTED_MODELS[groupId]
+  return allow === undefined || allow.has(modelId)
+}
+
 export function isRelayGroupId(value: unknown): value is RelayGroupId {
   return typeof value === 'string' && (RELAY_GROUP_IDS as readonly string[]).includes(value)
 }
@@ -639,15 +674,43 @@ export function parseGroupStateView(value: unknown): GroupStateView {
   return value as unknown as GroupStateView
 }
 
+function makeEmptyLegacyGroupState(id: GroupId): GroupStateView {
+  const meta = GROUP_META[id]
+  return {
+    group: id,
+    providerId: meta.providerId,
+    gateway: meta.gateway,
+    baseURL: meta.defaultRoot,
+    keySet: false,
+    configured: false,
+    allHidden: false,
+    needsRepair: false,
+    repairReasons: [],
+    routeReady: false,
+    canEdit: false,
+    models: [],
+    job: { running: false, phase: 'idle', done: 0, total: 0, error: null, detail: null, finishedAt: null },
+    report: null,
+  }
+}
+
 export function parseAllStatesResult(value: unknown): AllStatesResult {
   if (!isRecord(value) || !isRecord(value.groups)) throw new TypeError('Invalid AllStatesResult')
-  for (const id of GROUP_IDS) {
-    // Graceful compatibility if a v2.1+ client talks to an un-restarted pre-2.1 host.
-    if (id === 'grok-xai' && value.groups[id] === undefined) continue
-    parseGroupStateView(value.groups[id])
-  }
   if (!Array.isArray(value.hiddenModels)) throw new TypeError('Invalid AllStatesResult.hiddenModels')
-  return value as unknown as AllStatesResult
+  const groups: Partial<Record<GroupId, GroupStateView>> = {}
+  for (const id of GROUP_IDS) {
+    // Graceful compatibility if a newer client talks to an un-restarted pre-2.1 / pre-2.3 host:
+    // backfill an idle placeholder so `result.groups[id]` never crashes UI tabs expecting `Record<GroupId, GroupStateView>`.
+    if ((id === 'grok-xai' || isCatalogGroupId(id)) && value.groups[id] === undefined) {
+      groups[id] = makeEmptyLegacyGroupState(id)
+      continue
+    }
+    groups[id] = parseGroupStateView(value.groups[id])
+  }
+  return {
+    ...(value as unknown as AllStatesResult),
+    groups: groups as Record<GroupId, GroupStateView>,
+  }
 }
 
 export function parseUsageSnapshot(value: unknown): UsageSnapshot {

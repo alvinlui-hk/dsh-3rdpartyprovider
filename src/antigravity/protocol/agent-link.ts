@@ -187,15 +187,18 @@ export const AGY_CLIENT_CAPABILITIES: ClientCapabilities = {
   terminal: false,
 }
 
-/** 读本包 package.json 的版本（src 与 dist 到它的相对路径一致）；读不到不影响启动。 */
+/** 读本包 package.json 的版本（src/antigravity/protocol 与 dist/antigravity/protocol 相对根均为三级）；读不到不影响启动。 */
 function readPackageVersion(): string {
-  try {
-    const file = fileURLToPath(new URL('../../package.json', import.meta.url))
-    const version = (JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown }).version
-    return typeof version === 'string' && version.length > 0 ? version : '0.0.0'
-  } catch {
-    return '0.0.0'
+  for (const rel of ['../../../package.json', '../../package.json']) {
+    try {
+      const file = fileURLToPath(new URL(rel, import.meta.url))
+      const version = (JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown }).version
+      if (typeof version === 'string' && version.length > 0) return version
+    } catch {
+      /* try next candidate */
+    }
   }
+  return '0.0.0'
 }
 
 /**

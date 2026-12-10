@@ -219,7 +219,16 @@ async function exchangeGrokRefreshToken(
     )
   }
 
-  const fresh = (await response.json()) as Record<string, unknown>
+  let fresh: Record<string, unknown>
+  try {
+    const parsed: unknown = await response.json()
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('non-object JSON')
+    }
+    fresh = parsed as Record<string, unknown>
+  } catch {
+    throw new StarapiError('GROK_TOKEN_REFRESH_FAILED', 'xAI token refresh returned non-JSON response')
+  }
   if (typeof fresh.access_token !== 'string' || fresh.access_token.length === 0) {
     throw new StarapiError('GROK_TOKEN_REFRESH_FAILED', 'xAI token refresh returned no access token')
   }
@@ -332,7 +341,11 @@ async function requestGrokJson(
     }
     throw new StarapiError('UPSTREAM', `xAI HTTP ${response.status}`)
   }
-  return response.json()
+  try {
+    return await response.json()
+  } catch {
+    throw new StarapiError('UPSTREAM', `xAI returned non-JSON HTTP ${response.status}`)
+  }
 }
 
 export function grokDisplayName(id: string): string {
@@ -555,6 +568,17 @@ export async function fetchGrokCatalog(
   }
 }
 
+function finiteGrokNumber(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return undefined
+    const numeric = Number(trimmed)
+    return Number.isFinite(numeric) ? numeric : undefined
+  }
+  return undefined
+}
+
 export function parseGrokBilling(payload: unknown): GrokSubscriptionUsageView {
   const root = payload !== null && typeof payload === 'object' ? (payload as Record<string, unknown>) : undefined
   const config = root?.config !== null && typeof root?.config === 'object' ? (root.config as Record<string, unknown>) : undefined
@@ -569,19 +593,19 @@ export function parseGrokBilling(payload: unknown): GrokSubscriptionUsageView {
         ? (config.current_period as Record<string, unknown>)
         : {})
 
-  const rawPercent = config.creditUsagePercent ?? config.credit_usage_percent
+  const directPercent = finiteGrokNumber(config.creditUsagePercent ?? config.credit_usage_percent)
   let percent = 0
-  if (rawPercent !== undefined && rawPercent !== null && Number.isFinite(Number(rawPercent))) {
-    percent = Math.round(Math.max(0, Math.min(100, Number(rawPercent))))
+  if (directPercent !== undefined) {
+    percent = Math.round(Math.max(0, Math.min(100, directPercent)))
   } else {
     const usedObj = config.used !== null && typeof config.used === 'object' ? (config.used as Record<string, unknown>) : undefined
     const limitObj =
       config.monthlyLimit !== null && typeof config.monthlyLimit === 'object'
         ? (config.monthlyLimit as Record<string, unknown>)
         : undefined
-    const used = usedObj ? Number(usedObj.val) : Number.NaN
-    const limit = limitObj ? Number(limitObj.val) : Number.NaN
-    if (Number.isFinite(used) && Number.isFinite(limit) && limit > 0) {
+    const used = finiteGrokNumber(usedObj?.val)
+    const limit = finiteGrokNumber(limitObj?.val)
+    if (used !== undefined && limit !== undefined && limit > 0) {
       percent = Math.round(Math.max(0, Math.min(100, (used / limit) * 100)))
     }
   }
@@ -590,9 +614,10 @@ export function parseGrokBilling(payload: unknown): GrokSubscriptionUsageView {
     ? config.productUsage
         .map((item) => {
           const rec = item !== null && typeof item === 'object' ? (item as Record<string, unknown>) : {}
+          const itemPct = finiteGrokNumber(rec.usagePercent)
           return {
             product: typeof rec.product === 'string' ? rec.product : '',
-            percent: Number.isFinite(Number(rec.usagePercent)) ? Math.round(Number(rec.usagePercent)) : 0,
+            percent: itemPct !== undefined ? Math.round(Math.max(0, Math.min(100, itemPct))) : 0,
           }
         })
         .filter((item) => item.product.length > 0)
@@ -614,8 +639,8 @@ export function parseGrokBilling(payload: unknown): GrokSubscriptionUsageView {
 
   const prepaidRaw = config.prepaidBalance ?? config.prepaid_balance
   const prepaidObj = prepaidRaw !== null && typeof prepaidRaw === 'object' ? (prepaidRaw as Record<string, unknown>) : undefined
-  const prepaidVal = prepaidObj?.val !== undefined && prepaidObj?.val !== null ? Number(prepaidObj.val) : Number.NaN
-  const prepaidBalance = Number.isFinite(prepaidVal) ? prepaidVal / 100 : undefined
+  const prepaidVal = finiteGrokNumber(prepaidObj?.val)
+  const prepaidBalance = prepaidVal !== undefined ? prepaidVal / 100 : undefined
 
   const planRaw = root.subscription_tier ?? root.subscriptionTier
   const plan = typeof planRaw === 'string' && planRaw.trim().length > 0 ? planRaw.trim() : 'SuperGrok'

@@ -220,7 +220,7 @@ export function countSpecFillNow(
     const spec = source.specNow(family.id as SpecGroupId, id)
     if (spec === 'not-loaded') return undefined
     if (spec === undefined) continue
-    if (isBareModelEntry(m) || lacksEfforts(m)) n += 1
+    if (isBareModelEntry(m) || (lacksEfforts(m) && spec.reasoningEfforts !== undefined)) n += 1
   }
   return n
 }

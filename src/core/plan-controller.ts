@@ -69,6 +69,7 @@ export class PlanController {
   private readonly _fetch: typeof fetch
   private readonly _options: PlanControllerOptions
   private readonly _cache = new Map<PlanProviderId, CacheEntry>()
+  private readonly _inflight = new Map<PlanProviderId, { promise: Promise<PlanUsageView>; forced: boolean }>()
   private _login: { status: 'idle' | 'pending'; error: string | null; controller: AbortController | null } = {
     status: 'idle',
     error: null,
@@ -82,8 +83,13 @@ export class PlanController {
   }
 
   invalidate(provider?: PlanProviderId): void {
-    if (provider) this._cache.delete(provider)
-    else this._cache.clear()
+    if (provider) {
+      this._cache.delete(provider)
+      this._inflight.delete(provider)
+    } else {
+      this._cache.clear()
+      this._inflight.clear()
+    }
   }
 
   get loginStatus(): 'idle' | 'pending' {
@@ -140,14 +146,30 @@ export class PlanController {
   }
 
   async readUsage(provider: PlanProviderId, force = false): Promise<PlanUsageView> {
+    while (this._inflight.has(provider)) {
+      const active = this._inflight.get(provider)!
+      if (!force || active.forced) {
+        return active.promise
+      }
+      await active.promise.catch(() => undefined)
+    }
     if (!force) {
       const hit = this._cache.get(provider)
       if (hit && Date.now() - hit.at < PLAN_CACHE_TTL_MS) return hit.view
     }
-    const view = await this._readUsageUncached(provider)
-    // Only cache a successful read; an error must be retryable immediately.
-    if (view.error === null && view.usage) this._cache.set(provider, { at: Date.now(), view })
-    return view
+    const run = this._readUsageUncached(provider).then((view) => {
+      // Only cache a successful read; an error must be retryable immediately.
+      if (view.error === null && view.usage) this._cache.set(provider, { at: Date.now(), view })
+      return view
+    })
+    this._inflight.set(provider, { promise: run, forced: force })
+    try {
+      return await run
+    } finally {
+      if (this._inflight.get(provider)?.promise === run) {
+        this._inflight.delete(provider)
+      }
+    }
   }
 
   private async _readUsageUncached(provider: PlanProviderId): Promise<PlanUsageView> {
@@ -223,13 +245,15 @@ export class PlanController {
       : this._browserLogin(controller.signal)
     void run
       .then(async (cookie) => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || this._login.controller !== controller) return
         await this.saveGrant(QWEN_SESSION_KEY, { type: 'cookie', cookie: normalizeCookie(cookie) })
+        if (controller.signal.aborted || this._login.controller !== controller) return
         this.invalidate('qwen')
         this._login = { status: 'idle', error: null, controller: null }
       })
       .catch((error: unknown) => {
-        const code = planErrorCode(error)
+        if (this._login.controller !== controller) return
+        const code = controller.signal.aborted ? 'PLAN_CANCELLED' : planErrorCode(error)
         this._login = {
           status: 'idle',
           error: code === 'PLAN_CANCELLED' ? null : code,
@@ -261,5 +285,6 @@ export class PlanController {
   async disposeAsync(): Promise<void> {
     this.cancelLogin()
     this._cache.clear()
+    this._inflight.clear()
   }
 }

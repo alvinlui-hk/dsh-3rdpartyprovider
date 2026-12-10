@@ -17,8 +17,7 @@ import {
   Tag,
 } from 'dsh-provider-ui'
 import type { Tone } from 'dsh-provider-ui'
-import { CATALOG_GROUP_IDS, GROUP_META, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
-import { PLAN_SUPPORTED_MODELS } from '../../core/families.js'
+import { CATALOG_GROUP_IDS, GROUP_META, PLAN_SUPPORTED_MODELS, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
 import type { PlanProvider } from '../../shared/rpc-contract.js'
 import { PlanQuotaPanel } from './PlanQuotaPanel.js'
 import type {
@@ -478,7 +477,7 @@ function GrokSubscriptionBar({
       : sub?.period === 'monthly'
         ? t('grok.usage.monthly')
         : t('grok.usage.quota')
-  const tone = sub ? resolveQuotaTone(sub.percent) : 'idle'
+  const tone = sub ? resolveQuotaTone(Math.max(0, 100 - sub.percent)) : 'idle'
 
   const metaItems: string[] = []
   if (sub?.resetAt) metaItems.push(t('grok.usage.resetInline', { time: formatShortTime(sub.resetAt) }))
@@ -841,11 +840,13 @@ export function ProvidersTab({
 export function CatalogProvidersTab({
   groups,
   api,
+  active = true,
   onGroupUpdated,
   t = DEFAULT_T,
 }: {
   groups: Partial<Record<GroupId, GroupStateView>>
   api: StarapiClientApi
+  active?: boolean
   onGroupUpdated: (next: GroupStateView) => void
   t?: TranslateFn
 }) {
@@ -858,6 +859,7 @@ export function CatalogProvidersTab({
           groupId={id}
           state={groups[id]}
           api={api}
+          active={active}
           onStateUpdated={onGroupUpdated}
           t={t}
         />
@@ -876,12 +878,14 @@ function CatalogProviderCard({
   groupId,
   state,
   api,
+  active = true,
   onStateUpdated,
   t,
 }: {
   groupId: CatalogGroupId
   state: GroupStateView | undefined
   api: StarapiClientApi
+  active?: boolean
   onStateUpdated: (next: GroupStateView) => void
   t: TranslateFn
 }) {
@@ -1046,7 +1050,7 @@ function CatalogProviderCard({
 
         <span className="dpui-field-desc">{t('catalog.appendOnlyHint')}</span>
 
-        <PlanQuotaPanel provider={PLAN_PROVIDER_FOR_GROUP[groupId]} api={api} t={t} />
+        <PlanQuotaPanel provider={PLAN_PROVIDER_FOR_GROUP[groupId]} api={api} active={active} t={t} />
       </div>
     </Card>
   )

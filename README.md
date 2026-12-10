@@ -89,32 +89,32 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@2.4.1
+@alvinlui-hk/dsh-starapi@2.4.2
 ```
 
 或者用 CLI：
 
 ```bash
-dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.4.1
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.4.2
 ```
 
 `dsh plugin` 後面嘅參數會直接傳俾 pnpm。如果 `dsh` 唔喺 PATH，Windows 嘅 launcher 喺 `%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`（macOS 位置未核實，請喺 app bundle 入面搵）。
 
-安裝後確認版本係 `2.4.1`，而且只有一個 `starapi` entry。
+安裝後確認版本係 `2.4.2`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
 
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
 
 ```text
-https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.4.1/alvinlui-hk-dsh-starapi-2.4.1.tgz
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.4.2/alvinlui-hk-dsh-starapi-2.4.2.tgz
 ```
 
 如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法三：用 DSH 入面嘅 Agent
 
-要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.4.1` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.4.1、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.4.2` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.4.2、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
 
 ### 方法四：由本地源碼構建安裝
 
@@ -153,6 +153,8 @@ Qwen Token Plan、Z.ai、MiniMax 三個內置供應商嘅新模型（`qwen4-max`
 「**補齊 N 個模型嘅規格**」掣要先㩒先會寫入設定，掃描本身唔會改已有嘅 row。掣喺 models.dev 載入完成後先會出現（通常一兩秒）。
 
 ## 驗證紀錄
+
+**v2.4.2（Windows 開發機，2026-12-10）**：全量代碼審查、安全加固與配額顯示修復。保護三個內置 catalog 供應商喺 100% 隱藏或清理非套餐模型時唔會誤刪 DSH 路由設定；修正無推理階梯模型嘅 `specFillPending` 歸零、Coding Plan 空值轉型誤報耗盡、Grok 剩餘額度燈號反轉、Windows `rundll32` 安全開啟 OAuth URL、`AGY_CLIENT_INFO.version` 版本解析、`/v1/traces` 限量非同步 Gzip 解壓與 `SessionStore` 未載入前並發寫入合併。`npm run check`：25 檔、337 通過、3 跳過。
 
 **v2.4.1（Windows 開發機，2026-12-10）**：模型規格改為由 [models.dev](https://models.dev) 自動解析，唔再逐個模型人手填表。實測確認：第一次 `getAllStates()` 喺 source 冷啟動時 **1 ms** 返到（唔會等網絡），背景載入後先出現「補齊規格」掣；真實 models.dev fetch 成功，disk cache 只存三個 provider（幾 KB）。寫測試期間捉到兩個自己嘅 bug（ladder 順序、非 object JSON 回應被當成功）。`npm run check`：24 檔、315 通過、3 跳過。
 

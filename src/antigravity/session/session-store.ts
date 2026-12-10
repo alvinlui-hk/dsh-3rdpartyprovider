@@ -193,6 +193,8 @@ export class SessionStore {
   #deleteSeq = 0
   #ready?: Promise<void>
   #writes: Promise<void> = Promise.resolve()
+  #draining = false
+  #dirty = false
   #errorReported = false
 
   constructor(private readonly backend: SessionStoreBackend) {}
@@ -239,18 +241,30 @@ export class SessionStore {
   }
 
   #enqueue(): void {
-    const snapshot = structuredClone(this.#entries)
-    const deletedSnapshot = new Map(this.#deleted)
-    const deletedKeys = deletedSnapshot.size > 0 ? new Set(deletedSnapshot.keys()) : undefined
+    this.#dirty = true
+    if (this.#draining) return
+    this.#draining = true
     this.#writes = this.#writes.then(async () => {
-      await this.#ensureLoaded()
-      await this.backend.save(snapshot, deletedKeys)
-      for (const [key, seq] of deletedSnapshot) {
-        if (this.#deleted.get(key) === seq) this.#deleted.delete(key)
+      try {
+        await this.#ensureLoaded()
+        while (this.#dirty) {
+          this.#dirty = false
+          const snapshot = structuredClone(this.#entries)
+          const deletedSnapshot = new Map(this.#deleted)
+          const deletedKeys = deletedSnapshot.size > 0 ? new Set(deletedSnapshot.keys()) : undefined
+          try {
+            await this.backend.save(snapshot, deletedKeys)
+            for (const [key, seq] of deletedSnapshot) {
+              if (this.#deleted.get(key) === seq) this.#deleted.delete(key)
+            }
+            this.#errorReported = false
+          } catch {
+            this.#reportError()
+          }
+        }
+      } finally {
+        this.#draining = false
       }
-      this.#errorReported = false
-    }).catch(() => {
-      this.#reportError()
     })
   }
 

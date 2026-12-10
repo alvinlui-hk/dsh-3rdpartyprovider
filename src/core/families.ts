@@ -2,6 +2,7 @@
  * Relay group definitions, measured model fallbacks, availability/effort classifiers,
  * model-entry builders, and broken-profile repair detectors.
  */
+import { PLAN_SUPPORTED_MODELS, planSupports } from '../shared/rpc-contract.js'
 import type { GatewayId, GroupId, ModelPricingView, ProviderId } from '../shared/rpc-contract.js'
 import type { ThirdPartyHostConfig } from '../settings.js'
 import { normalizeBaseURL, StarapiError } from './errors.js'
@@ -585,42 +586,7 @@ export const MINIMAX_RETIRED: ReadonlySet<string> = new Set([
   'M2-her',
 ])
 
-/**
- * Chat models each subscription plan actually includes, copied from the vendors' own plan pages
- * (verified 2026-12-09). The `/models` endpoints are **not** plan-filtered: they advertise the whole
- * public catalogue, which is why a naive scan produced 13 Z.ai and 10 MiniMax rows for plans that
- * only include 3 and 2. Matching is exact-string; a different version or sub-variant is NOT included.
- *
- * - Qwen Token Plan Individual: https://docs.qwencloud.com/token-plan/personal/token-plan-personal-overview#tpp01-h-models
- * - Z.ai GLM Coding Plan:       https://docs.z.ai/devpack/overview ("All plans support GLM-5.4, GLM-5.3 and GLM-5.3-Flash")
- * - MiniMax M Plan:             https://platform.minimax.io/docs/m-plan/intro (LLM row: M4, M3.1 Flash on every tier)
- */
-export const PLAN_SUPPORTED_MODELS: Readonly<Record<string, ReadonlySet<string>>> = {
-  'qwen-plan': new Set([
-    'qwen4-max',
-    'qwen3.8-max',
-    'qwen3.8-flash',
-    'qwen3.7-max',
-    'qwen3.7-plus',
-    'qwen3.6-flash',
-    'glm-5.4',
-    'glm-5.3',
-    'glm-5.2',
-    'deepseek-v4-pro',
-    'deepseek-v4-pro-0813',
-    'deepseek-v4-flash-0731',
-    'deepseek-v4.1-flash',
-    'deepseek-v4.1-flash-1017',
-  ]),
-  zai: new Set(['glm-5.4', 'glm-5.3', 'glm-5.3-flash']),
-  minimax: new Set(['MiniMax-M4', 'MiniMax-M3.1-Flash']),
-}
-
-/** True when the plan documents this exact model ID as included. Unknown families allow everything. */
-export function planSupports(groupId: string, modelId: string): boolean {
-  const allow = PLAN_SUPPORTED_MODELS[groupId]
-  return allow === undefined || allow.has(modelId)
-}
+export { PLAN_SUPPORTED_MODELS, planSupports }
 
 /**
  * Model capability specs (context, output cap, modalities, thinking levels) are resolved by

@@ -11,7 +11,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { gunzipSync } from 'node:zlib'
+import { gunzip as gunzipCallback } from 'node:zlib'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
@@ -54,6 +54,16 @@ export const BRIDGE_SESSION_HEADER = 'mcp-session-id'
 
 const DEFAULT_SCOPE_OWNER = '__default__'
 const MAX_SCOPES = 128
+const OTEL_MAX_DECOMPRESSED_BYTES = OTEL_MAX_BODY_BYTES * 4
+
+function gunzipBounded(input: Buffer, maxOutputLength: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    gunzipCallback(input, { maxOutputLength }, (err, out) => {
+      if (err) reject(err)
+      else resolve(out)
+    })
+  })
+}
 
 export function matchesBridgeToken(header: string | string[] | undefined, token: string): boolean {
   if (typeof header !== 'string') return false
@@ -564,25 +574,41 @@ export class McpToolBridge {
       return
     }
 
-    if (chunks.length > 0 && this.#otelListeners.size > 0) {
-      try {
-        let body: Buffer = Buffer.concat(chunks)
-        const encoding = typeof req.headers['content-encoding'] === 'string'
-          ? req.headers['content-encoding'].trim().toLowerCase()
-          : ''
-        if (encoding === 'gzip') body = gunzipSync(body)
-        const parsed = JSON.parse(body.toString('utf8')) as unknown
-        for (const sample of parseOtlpTracesPayload(parsed)) {
-          for (const listener of this.#otelListeners) {
-            try {
-              listener(sample)
-            } catch (error) {
-              this.#onError?.('OTel 用量回调执行异常', error)
+    if (chunks.length > 0) {
+      let body: Buffer = Buffer.concat(chunks)
+      const encoding = typeof req.headers['content-encoding'] === 'string'
+        ? req.headers['content-encoding'].trim().toLowerCase()
+        : ''
+      if (encoding === 'gzip') {
+        try {
+          body = await gunzipBounded(body, OTEL_MAX_DECOMPRESSED_BYTES)
+        } catch (error) {
+          if ((error as { code?: unknown } | null)?.code === 'ERR_BUFFER_TOO_LARGE') {
+            res.statusCode = 413
+            res.end()
+            return
+          }
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end('{}')
+          return
+        }
+      }
+      if (this.#otelListeners.size > 0) {
+        try {
+          const parsed = JSON.parse(body.toString('utf8')) as unknown
+          for (const sample of parseOtlpTracesPayload(parsed)) {
+            for (const listener of this.#otelListeners) {
+              try {
+                listener(sample)
+              } catch (error) {
+                this.#onError?.('OTel 用量回调执行异常', error)
+              }
             }
           }
+        } catch {
+          // 畸形或非 JSON 追踪帧静默忽略，绝不因观测链路影响主对话与 MCP 桥。
         }
-      } catch {
-        // 畸形或非 JSON 追踪帧静默忽略，绝不因观测链路影响主对话与 MCP 桥。
       }
     }
 
