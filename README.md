@@ -98,6 +98,8 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.4.1
 ```
 
+`dsh plugin` 後面嘅參數會直接傳俾 pnpm。如果 `dsh` 唔喺 PATH，Windows 嘅 launcher 喺 `%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`（macOS 位置未核實，請喺 app bundle 入面搵）。
+
 安裝後確認版本係 `2.4.1`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
