@@ -5,13 +5,18 @@
  * - Zero Node built-in (`node:*`) imports (`tsconfig.client.json` + `build-client.mjs` enforce this);
  * - `remote.settings` explicitly declared in `inject`;
  * - `remote.starapi` NEVER listed in `inject` (queried dynamically after `$mount`).
+ *
+ * dsh-provider-ui v1.x: the DSH adapter (`registerProviderSettings` /
+ * `registerComposerQuotaSlot`) bridges the standard slot hooks (useDocumentPortal /
+ * useDocumentViewport / useTheme / useMobile / useMediaQuery) into `UiContext`
+ * automatically, so the legacy `setPortalRequire` portal plumbing is gone.
  */
+import type { ComponentType } from 'react'
 import {
   registerComposerQuotaSlot,
   registerProviderSettings,
-  setPortalRequire,
 } from 'dsh-provider-ui'
-import type { SlotsServiceLike } from 'dsh-provider-ui'
+import type { Disposer, DshClientContext, DshSettingsSectionProps, DshSlotRegistry } from 'dsh-provider-ui'
 import { PACKAGE_NAME } from '../shared/rpc-contract.js'
 import { registerClientLocales } from './i18n.js'
 import type { ClientLocaleServiceLike } from './i18n.js'
@@ -21,11 +26,15 @@ import { ThirdPartySettingsCard } from './settings/SettingsCard.js'
 import { ThirdPartyUsagePill } from './usage-pill.js'
 import type { ModelDirectoryStoreLike } from './usage-pill.js'
 
-interface ClientCordisContext extends ClientContextLike {
-  slots: SlotsServiceLike
+/** Cordis inject scope: the DSH slot registry plus the services this plugin reads. */
+interface ClientInjectScope extends DshClientContext {
+  slots: DshSlotRegistry
   modelDirectories?: { directoryFor(sessionId: string): { store: ModelDirectoryStoreLike } }
+}
+
+interface ClientCordisContext extends ClientContextLike {
   effect(fn: () => (() => void | Promise<void>) | void, label?: string): void
-  inject(deps: string[], fn: (scope: ClientCordisContext) => void): void
+  inject(deps: string[], fn: (scope: ClientInjectScope) => Disposer): { dispose: Disposer }
 }
 
 const CLIENT_MOUNT_RETRY_MS = 100
@@ -39,7 +48,9 @@ function isAlreadyRegisteredError(error: unknown): boolean {
 const clientPlugin = {
   name: PACKAGE_NAME,
   inject: ['slots', 'remote', 'remote.settings'],
-  __setOptionalRequire: setPortalRequire,
+  // The v1.x adapter populates the portal through UiContext; the build wrapper may still
+  // call this hook, so keep it as a harmless no-op for backward compatibility.
+  __setOptionalRequire: (_require: unknown): void => {},
   apply(ctx: ClientCordisContext): void {
     const getLocale = (): ClientLocaleServiceLike | undefined =>
       ctx.get?.('locale') as ClientLocaleServiceLike | undefined
@@ -95,11 +106,13 @@ const clientPlugin = {
         label: () => '3rdPartyProvider',
         inject: () => ({ remote: ctx.remote, api, locale: getLocale() }),
       },
-      ThirdPartySettingsCard,
+      // `inject()` above guarantees `remote`/`api`/`locale` at render time and the adapter
+      // bridge supplies the standard slot props, so the card's richer prop type is safe here.
+      ThirdPartySettingsCard as ComponentType<DshSettingsSectionProps>,
     )
 
     ctx.inject(['slots', 'modelDirectories'], (scope) => {
-      registerComposerQuotaSlot(
+      return registerComposerQuotaSlot(
         scope,
         {
           id: 'starapi-usage',

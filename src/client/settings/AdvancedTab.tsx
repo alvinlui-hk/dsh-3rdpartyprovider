@@ -11,8 +11,9 @@ import {
   Field,
   Notice,
   Row,
-  Section,
-  SwitchRow,
+  SettingsGroup,
+  SettingsRow,
+  Switch,
   TextInput,
 } from 'dsh-provider-ui'
 import { GROUP_META, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
@@ -23,6 +24,9 @@ import type {
 } from '../../shared/rpc-contract.js'
 import type { TranslateFn } from '../i18n.js'
 import type { StarapiClientApi } from '../remote.js'
+
+/** Muted helper text (the v1.x kit exposes `--dpui-*` tokens, not the legacy `.dpui-muted` class). */
+const MUTED_STYLE: React.CSSProperties = { color: 'var(--dpui-muted)' }
 
 export interface AntigravityAdvancedDraft {
   proxyUrl: string
@@ -263,10 +267,11 @@ export function AdvancedTab({
 
   return (
     <div style={{ display: 'grid', gap: '14px' }}>
-      <span className="dpui-muted">{t('advanced.hint')}</span>
+      <span style={MUTED_STYLE}>{t('advanced.hint')}</span>
 
       <Card>
-        <Section title={t('advanced.rootsTitle')} description={t('advanced.rootsDesc')}>
+        <SettingsGroup title={t('advanced.rootsTitle')}>
+          <span style={MUTED_STYLE}>{t('advanced.rootsDesc')}</span>
           <div
             style={{
               display: 'grid',
@@ -301,18 +306,23 @@ export function AdvancedTab({
               )
             })}
           </div>
-        </Section>
+        </SettingsGroup>
       </Card>
 
       <Card>
-        <Section title={t('advanced.pillTitle')}>
+        <SettingsGroup title={t('advanced.pillTitle')}>
           <div style={{ display: 'grid', gap: '12px' }}>
-            <SwitchRow
-              label={t('advanced.pillEnabled.label')}
+            <SettingsRow
+              title={t('advanced.pillEnabled.label')}
               description={t('advanced.pillEnabled.desc')}
-              checked={draft.usagePillEnabled}
-              disabled={disabled}
-              onChange={(checked) => onChange({ ...draft, usagePillEnabled: checked })}
+              control={
+                <Switch
+                  checked={draft.usagePillEnabled}
+                  disabled={disabled}
+                  aria-label={t('advanced.pillEnabled.label')}
+                  onChange={(checked) => onChange({ ...draft, usagePillEnabled: checked })}
+                />
+              }
             />
 
             <div
@@ -380,11 +390,12 @@ export function AdvancedTab({
               </Field>
             </div>
           </div>
-        </Section>
+        </SettingsGroup>
       </Card>
 
       <Card>
-        <Section title={t('agy.advanced.sectionTitle')} description={t('agy.advanced.sectionDesc')}>
+        <SettingsGroup title={t('agy.advanced.sectionTitle')}>
+          <span style={MUTED_STYLE}>{t('agy.advanced.sectionDesc')}</span>
           <div style={{ display: 'grid', gap: '12px' }}>
             <div
               style={{
@@ -425,12 +436,17 @@ export function AdvancedTab({
               </Field>
             </div>
 
-            <SwitchRow
-              label={t('agy.advanced.resumeSessions.label')}
+            <SettingsRow
+              title={t('agy.advanced.resumeSessions.label')}
               description={t('agy.advanced.resumeSessions.desc')}
-              checked={draft.antigravity.resumeSessions}
-              disabled={disabled}
-              onChange={(checked) => updateAgy({ resumeSessions: checked })}
+              control={
+                <Switch
+                  checked={draft.antigravity.resumeSessions}
+                  disabled={disabled}
+                  aria-label={t('agy.advanced.resumeSessions.label')}
+                  onChange={(checked) => updateAgy({ resumeSessions: checked })}
+                />
+              }
             />
 
             <div
@@ -479,16 +495,16 @@ export function AdvancedTab({
               </Field>
             </div>
           </div>
-        </Section>
+        </SettingsGroup>
       </Card>
 
       {api?.agyGetStorageStats ? (
         <Card aria-label={t('agy.advanced.storage.title')}>
           <div style={{ display: 'grid', gap: '8px' }}>
             <strong>{t('agy.advanced.storage.title')}</strong>
-            <span className="dpui-muted">{t('agy.advanced.storage.desc')}</span>
+            <span style={MUTED_STYLE}>{t('agy.advanced.storage.desc')}</span>
             {storageBusy === 'loading' && !storage ? (
-              <span className="dpui-muted">{t('agy.advanced.storage.loading')}</span>
+              <span style={MUTED_STYLE}>{t('agy.advanced.storage.loading')}</span>
             ) : storage?.status === 'error' ? (
               <Notice kind="error">{storage.message || t('agy.quota.readFailed')}</Notice>
             ) : storage ? (

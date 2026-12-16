@@ -2,6 +2,11 @@
  * Live relay balance & subscription quota pill rendered beside the DSH conversation composer
  * (`conversation.input.right`) whenever a StarAPI, RC, Grok xAI, or Google Antigravity ACP
  * model is selected, with a body-portaled detail popover.
+ *
+ * dsh-provider-ui v1.x: `ComposerQuotaPill` takes a single `label` ReactNode for the trigger
+ * (name + headline value), `title` for the popover header, `ariaLabel` for the trigger, and
+ * remaining-semantics `percent` / `miniBars[].percent`. The standard slot hooks are bridged
+ * into UiContext by `registerComposerQuotaSlot`, so no portal prop drilling is needed here.
  */
 import React from 'react'
 import {
@@ -11,7 +16,7 @@ import {
   QuotaProgressBar,
   resolveQuotaTone,
 } from 'dsh-provider-ui'
-import type { Tone } from 'dsh-provider-ui'
+import type { DshComposerSlotProps, Tone } from 'dsh-provider-ui'
 import {
   AGY_PROVIDER_ID,
   GROUP_META,
@@ -49,6 +54,17 @@ export interface ModelDirectoryStoreLike {
   getSnapshot(): ModelDirectorySnapshotLike
 }
 
+/** Inline style for the headline value rendered next to the name inside the pill trigger. */
+const PILL_VALUE_STYLE: React.CSSProperties = {
+  marginInlineStart: 6,
+  fontVariantNumeric: 'tabular-nums',
+}
+
+const DESC_STYLE: React.CSSProperties = {
+  color: 'var(--dpui-subtle)',
+  fontSize: 'var(--dpui-fs-xs, 12px)',
+}
+
 export function resolveBalanceTone(snap: UsageSnapshot | null): Tone {
   if (!snap) return 'idle'
   if (snap.status === 'error') return 'error'
@@ -62,7 +78,7 @@ export function ThirdPartyUsagePill({
   store,
   api,
   locale,
-}: {
+}: DshComposerSlotProps & {
   store: ModelDirectoryStoreLike
   api: StarapiClientApi
   locale?: ClientLocaleServiceLike
@@ -300,26 +316,26 @@ export function ThirdPartyUsagePill({
     return (
       <ComposerQuotaPill
         className="thirdparty-usage-pill"
-        label={familyName}
-        value={value}
+        label={
+          <>
+            {familyName}
+            <span style={PILL_VALUE_STYLE}>{value}</span>
+          </>
+        }
+        percent={worst ?? null}
         ariaLabel={ariaLabel}
-        title={ariaLabel}
+        title={agyData?.plan ? `${t('agy.accounts.planPrefix')}${agyData.plan}` : t('agy.quota.popoverTitle')}
         tone={tone}
         miniBars={buckets.map((bucket) => ({
-          pct: bucketPercentage(bucket),
+          percent: bucketPercentage(bucket),
           disabled: bucket.disabled,
           label: `${familyName} ${windowLabel(bucket, t)}${t('agy.quota.remainingSuffix')}`,
         }))}
-        popoverTitle={
-          agyData?.plan ? `${t('agy.accounts.planPrefix')}${agyData.plan}` : t('agy.quota.popoverTitle')
-        }
-        popoverAriaLabel={t('agy.quota.popoverTitle')}
         onRefresh={() => {
           void loadRef.current?.(true)
         }}
         refreshing={refreshing}
         refreshLabel={t('agy.quota.refresh')}
-        refreshingLabel={t('agy.accounts.refreshing')}
         closeLabel={t('agy.quota.close')}
       >
         <AgyQuotaDetails data={agyData} t={t} />
@@ -387,61 +403,65 @@ export function ThirdPartyUsagePill({
     const planTone: Tone = !data ? 'idle' : planFailed ? 'error' : resolveQuotaTone(worst)
     const suffix = t('agy.quota.remainingSuffix')
     return (
-      <ComposerQuotaPill
-        className="thirdparty-usage-pill"
-        label={label}
-        value={text}
-        tone={planTone}
-        refreshing={refreshing}
-        ariaLabel={`${label} ${text}${suffix}`}
-        title={`${label} ${text}${suffix}`}
-        miniBars={bars.map((b) => ({
-          pct: b.remaining,
-          label: `${label} ${b.label}${suffix}`,
-        }))}
-        popoverTitle={label}
-        popoverAriaLabel={label}
-        onRefresh={() => { void loadRef.current?.(true) }}
-        refreshLabel={t('usage.refresh')}
-        closeLabel={t('agy.quota.close')}
-        data-testid="thirdparty-plan-pill"
-      >
-        <div style={{ display: 'grid', gap: '10px' }}>
-          {bars.length === 0 ? (
-            <Notice kind="warn">
-              {planFailed
-                ? data?.error?.code === 'PLAN_NO_KEY'
-                  ? t('plan.noKey')
-                  : data?.error?.code && t(`plan.err.${data.error.code}`) !== `plan.err.${data.error.code}`
-                    ? t(`plan.err.${data.error.code}`)
-                    : t('usage.failed')
-                : t('usage.unknown')}
-            </Notice>
-          ) : bars.map((b) => (
-            <div key={b.key} style={{ display: 'grid', gap: '4px' }}>
-              <KeyValueRow label={b.label} value={`${Math.round(b.remaining)}%${suffix}`} />
-              <QuotaProgressBar
-                pct={b.remaining}
-                tone={resolveQuotaTone(b.remaining)}
-                label={`${b.label}${suffix}`}
+      <div data-testid="thirdparty-plan-pill">
+        <ComposerQuotaPill
+          className="thirdparty-usage-pill"
+          label={
+            <>
+              {label}
+              <span style={PILL_VALUE_STYLE}>{text}</span>
+            </>
+          }
+          percent={worst ?? null}
+          tone={planTone}
+          refreshing={refreshing}
+          ariaLabel={`${label} ${text}${suffix}`}
+          title={label}
+          miniBars={bars.map((b) => ({
+            percent: b.remaining,
+            label: `${label} ${b.label}${suffix}`,
+          }))}
+          onRefresh={() => { void loadRef.current?.(true) }}
+          refreshLabel={t('usage.refresh')}
+          closeLabel={t('agy.quota.close')}
+        >
+          <div style={{ display: 'grid', gap: '10px' }}>
+            {bars.length === 0 ? (
+              <Notice kind="warn">
+                {planFailed
+                  ? data?.error?.code === 'PLAN_NO_KEY'
+                    ? t('plan.noKey')
+                    : data?.error?.code && t(`plan.err.${data.error.code}`) !== `plan.err.${data.error.code}`
+                      ? t(`plan.err.${data.error.code}`)
+                      : t('usage.failed')
+                  : t('usage.unknown')}
+              </Notice>
+            ) : bars.map((b) => (
+              <div key={b.key} style={{ display: 'grid', gap: '4px' }}>
+                <KeyValueRow label={b.label} value={`${Math.round(b.remaining)}%${suffix}`} />
+                <QuotaProgressBar
+                  percent={b.remaining}
+                  tone={resolveQuotaTone(b.remaining)}
+                  label={`${b.label}${suffix}`}
+                />
+                {b.counts ? <span style={DESC_STYLE}>{b.counts}</span> : null}
+                {resetOf(b.resetKey) ? (
+                  <span style={DESC_STYLE}>{formatShortTime(resetOf(b.resetKey)!)}</span>
+                ) : null}
+              </div>
+            ))}
+            {gateway === 'zai' && finiteField(plan?.searchesTotal) !== undefined ? (
+              <KeyValueRow
+                label={t('plan.searchesLabel')}
+                value={`${(finiteField(plan?.searchesUsed) ?? 0).toLocaleString()} / ${finiteField(plan?.searchesTotal)!.toLocaleString()}`}
               />
-              {b.counts ? <span className="dpui-field-desc">{b.counts}</span> : null}
-              {resetOf(b.resetKey) ? (
-                <span className="dpui-field-desc">{formatShortTime(resetOf(b.resetKey)!)}</span>
-              ) : null}
-            </div>
-          ))}
-          {gateway === 'zai' && finiteField(plan?.searchesTotal) !== undefined ? (
-            <KeyValueRow
-              label={t('plan.searchesLabel')}
-              value={`${(finiteField(plan?.searchesUsed) ?? 0).toLocaleString()} / ${finiteField(plan?.searchesTotal)!.toLocaleString()}`}
-            />
-          ) : null}
-          {gateway === 'qwen' && finiteField(plan?.remainingDays) !== undefined ? (
-            <KeyValueRow label={t('plan.daysLabel')} value={String(finiteField(plan?.remainingDays)!)} />
-          ) : null}
-        </div>
-      </ComposerQuotaPill>
+            ) : null}
+            {gateway === 'qwen' && finiteField(plan?.remainingDays) !== undefined ? (
+              <KeyValueRow label={t('plan.daysLabel')} value={String(finiteField(plan?.remainingDays)!)} />
+            ) : null}
+          </div>
+        </ComposerQuotaPill>
+      </div>
     )
   }
 
@@ -449,6 +469,8 @@ export function ThirdPartyUsagePill({
   const sub = data?.subscription ?? null
   const relayName = isSubscription ? (sub?.plan || 'Grok') : activeMeta.relayLabel
   const failed = data?.status === 'error' && (isSubscription ? !sub : data.balance === null)
+  // Grok reports `percent` as USED; the v1.x kit uses REMAINING semantics for percent/tone.
+  const subRemaining = sub ? Math.max(0, 100 - sub.percent) : undefined
 
   const valueText = failed
     ? t('usage.failed')
@@ -456,7 +478,7 @@ export function ThirdPartyUsagePill({
       ? t('usage.loading')
       : isSubscription
         ? sub
-          ? `${sub.percent}%`
+          ? `${subRemaining}%`
           : t('usage.unknown')
         : data.balance !== null
           ? formatBalance(data.balance, data.unit)
@@ -468,7 +490,7 @@ export function ThirdPartyUsagePill({
       : failed
         ? 'error'
         : sub
-          ? resolveQuotaTone(Math.max(0, 100 - sub.percent))
+          ? resolveQuotaTone(subRemaining)
           : 'default'
     : resolveBalanceTone(data)
 
@@ -483,19 +505,20 @@ export function ThirdPartyUsagePill({
   return (
     <ComposerQuotaPill
       className="thirdparty-usage-pill"
-      label={relayName}
-      value={valueText}
+      label={
+        <>
+          {relayName}
+          <span style={PILL_VALUE_STYLE}>{valueText}</span>
+        </>
+      }
+      percent={isSubscription && sub ? subRemaining : null}
       ariaLabel={ariaSummary}
-      title={ariaSummary}
+      title={t('usage.popoverTitle', { relay: activeMeta.relayLabel })}
       tone={tone}
-      dot={!isSubscription || !sub}
-      miniBars={isSubscription && sub ? [{ pct: sub.percent, tone, label: `${periodLabel} ${sub.percent}%` }] : undefined}
-      popoverTitle={t('usage.popoverTitle', { relay: activeMeta.relayLabel })}
-      popoverAriaLabel={t('usage.popoverTitle', { relay: activeMeta.relayLabel })}
+      miniBars={isSubscription && sub ? [{ percent: subRemaining, tone, label: `${periodLabel} ${subRemaining}%` }] : undefined}
       onRefresh={() => { void loadRef.current?.(true) }}
       refreshing={refreshing}
       refreshLabel={t('usage.refresh')}
-      refreshingLabel={t('usage.refreshing')}
       closeLabel={t('usage.close')}
     >
       <div style={{ display: 'grid', gap: '8px' }}>
@@ -515,8 +538,8 @@ export function ThirdPartyUsagePill({
             <>
               <KeyValueRow label={t('grok.usage.plan')} value={sub.plan} />
               <div style={{ display: 'grid', gap: '4px' }}>
-                <KeyValueRow label={periodLabel} value={`${sub.percent}%`} />
-                <QuotaProgressBar pct={sub.percent} tone={tone} label={`${periodLabel} ${sub.percent}%`} />
+                <KeyValueRow label={periodLabel} value={`${subRemaining}%`} />
+                <QuotaProgressBar percent={subRemaining} tone={tone} label={`${periodLabel} ${subRemaining}%`} />
               </div>
               {sub.resetAt ? (
                 <KeyValueRow label={t('grok.usage.resetAt')} value={formatShortTime(sub.resetAt)} />
@@ -557,7 +580,7 @@ export function ThirdPartyUsagePill({
                   : '—'
               }
             />
-            <span className="dpui-field-desc">{t('usage.sharedWallet', { relay: activeMeta.relayLabel })}</span>
+            <span style={DESC_STYLE}>{t('usage.sharedWallet', { relay: activeMeta.relayLabel })}</span>
           </>
         )}
       </div>

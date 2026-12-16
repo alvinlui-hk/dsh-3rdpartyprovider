@@ -28,6 +28,9 @@ import type { StarapiClientApi } from '../remote.js'
 const DEFAULT_T = createStaticTranslator('zh')
 const LEGACY_SYSTEM_ALIAS_ZH = '主账号（系统登录）'
 
+const MUTED_STYLE: React.CSSProperties = { color: 'var(--dpui-muted)' }
+const DESC_STYLE: React.CSSProperties = { color: 'var(--dpui-subtle)', fontSize: 'var(--dpui-fs-xs, 12px)' }
+
 function displayAccountAlias(account: AccountView, t: TranslateFn): string {
   if (account.system && (!account.alias || account.alias === LEGACY_SYSTEM_ALIAS_ZH)) {
     return t('agy.accounts.systemAlias')
@@ -108,7 +111,7 @@ function AccountQuotaBlock({
       }}
     >
       <Row between>
-        <span className="dpui-field-desc">
+        <span style={DESC_STYLE}>
           {data?.plan ? `${t('agy.accounts.planPrefix')}${data.plan}` : t('agy.accounts.planQuota')}
         </span>
         <Button size="sm" disabled={refreshing} onClick={() => { void load(true) }}>
@@ -116,7 +119,7 @@ function AccountQuotaBlock({
         </Button>
       </Row>
       {!account.ready && !data ? (
-        <span className="dpui-field-desc">{t('agy.accounts.notReadyQuotaHint')}</span>
+        <span style={DESC_STYLE}>{t('agy.accounts.notReadyQuotaHint')}</span>
       ) : (
         <AgyQuotaDetails data={data} t={t} />
       )}
@@ -323,7 +326,7 @@ export function AntigravityTab({
             </Row>
           </Row>
 
-          <span className="dpui-muted">{t('agy.intro')}</span>
+          <span style={MUTED_STYLE}>{t('agy.intro')}</span>
 
           {notice ? (
             <Notice kind={notice.kind}>
@@ -380,7 +383,7 @@ export function AntigravityTab({
         <Card aria-label={t('agy.accounts.importRtTitle')}>
           <div style={{ display: 'grid', gap: '8px' }}>
             <strong style={{ fontSize: '12px' }}>{t('agy.accounts.importRtTitle')}</strong>
-            <span className="dpui-field-desc">{t('agy.accounts.importRtHint')}</span>
+            <span style={DESC_STYLE}>{t('agy.accounts.importRtHint')}</span>
             <Row>
               <TextInput
                 type="password"
@@ -508,7 +511,7 @@ export function AntigravityTab({
                     <StatusDot tone={account.ready ? 'ok' : 'idle'} />
                     <div style={{ display: 'grid', gap: '2px' }}>
                       <strong>{aliasText}</strong>
-                      {account.email ? <span className="dpui-muted">{account.email}</span> : null}
+                      {account.email ? <span style={MUTED_STYLE}>{account.email}</span> : null}
                     </div>
                   </Row>
 

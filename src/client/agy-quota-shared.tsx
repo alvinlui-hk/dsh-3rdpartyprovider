@@ -123,12 +123,12 @@ export function AgyQuotaDetails({
                     <div key={`${group.key}-${idx}`} style={{ display: 'grid', gap: '3px' }}>
                       <KeyValueRow label={windowLabel(bucket, t)} value={value} />
                       <QuotaProgressBar
-                        pct={pct}
+                        percent={pct}
                         disabled={bucket.disabled}
                         label={`${group.name} ${windowLabel(bucket, t)}${t('agy.quota.remainingSuffix')}`}
                       />
                       {bucket.resetTime || bucket.disabled ? (
-                        <div className="dpui-field-desc">
+                        <div style={{ color: 'var(--dpui-subtle)', fontSize: 'var(--dpui-fs-xs, 12px)' }}>
                           {bucket.disabled
                             ? (bucket.description ?? t('agy.quota.disabledWindow'))
                             : resetCountdown(bucket.resetTime, t)}
@@ -139,12 +139,12 @@ export function AgyQuotaDetails({
                 })}
               </div>
             ) : (
-              <span className="dpui-field-desc">{t('agy.quota.noBuckets')}</span>
+              <span style={{ color: 'var(--dpui-subtle)', fontSize: 'var(--dpui-fs-xs, 12px)' }}>{t('agy.quota.noBuckets')}</span>
             )}
           </section>
         ))
       ) : data?.status !== 'error' ? (
-        <span className="dpui-field-desc">
+        <span style={{ color: 'var(--dpui-subtle)', fontSize: 'var(--dpui-fs-xs, 12px)' }}>
           {data ? t('agy.quota.noData') : t('agy.quota.loadingQuota')}
         </span>
       ) : null}

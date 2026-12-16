@@ -1,6 +1,6 @@
 {
   "name": "@alvinlui-hk/dsh-starapi",
-  "version": "2.4.2",
+  "version": "2.5.0",
   "displayName": "3rdPartyProvider",
   "description": "3rdPartyProvider for DSH: dedicated settings page, model visibility toggles, and composer balance/quota pill for third-party model relays and subscriptions (StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, Grok xAI, Google Antigravity ACP, and the Qwen Token Plan / Z.ai / MiniMax coding plans with live model scanning, auto-filled model specs and quota).",
   "license": "MIT",
@@ -38,7 +38,7 @@
   },
   "engines": {
     "node": ">=22.0.0",
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "dsh": "^0.3.0-rc.2"
   },
   "publishConfig": {
     "access": "public"
@@ -78,10 +78,11 @@
     "prepublishOnly": "node -e \"if (process.env.GITHUB_ACTIONS !== 'true' && process.env.ALLOW_LOCAL_PUBLISH !== '1') { console.error('Refusing local npm publish: push a v* git tag to let .github/workflows/publish.yml publish with provenance (or set ALLOW_LOCAL_PUBLISH=1 to override).'); process.exit(1); }\""
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.4 <5",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-subprocess": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.1 <0.3.0-0"
+    "@deepseek-ai/cordis": ">=4.2.0 <5",
+    "@deepseek-ai/dsh-attachment": ">=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-subprocess": ">=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.2 <0.4.0-0"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "1.4.0",
@@ -90,17 +91,18 @@
     "undici": "8.12.2"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-subprocess": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-subprocess": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.2",
     "@types/node": "^22.19.0",
-    "@types/react": "^18.3.0",
-    "@types/react-test-renderer": "^18.3.1",
-    "dsh-provider-ui": "^0.2.0",
-    "react": "18.3.1",
-    "react-test-renderer": "18.3.1",
+    "@types/react": "~19.3",
+    "@types/react-test-renderer": "~19.3",
+    "dsh-provider-ui": "^1.1.2",
+    "happy-dom": "^21.0.4",
+    "react": "19.3.1",
+    "react-test-renderer": "19.3.1",
     "rolldown": "^1.4.0",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"

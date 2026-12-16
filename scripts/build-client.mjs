@@ -1,7 +1,9 @@
 /**
  * Bundle `src/client/index.tsx` into a single-file DSH `window.__ModuleLoader__.load`
  * browser artifact (`dist/client.js`) via rolldown.
- * Externalizes `react` (provided by the DSH Web shell) and asserts zero `node:*` imports.
+ * Externalizes `react` and `react/jsx-runtime` (provided by the DSH Web shell's React 19
+ * module table; dsh-provider-ui 1.x imports the automatic JSX runtime) and asserts zero
+ * `node:*` imports.
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -14,7 +16,7 @@ const outFile = join(root, 'dist', 'client.js')
 
 const bundle = await rolldown({
   input: entry,
-  external: ['react'],
+  external: ['react', 'react/jsx-runtime'],
   platform: 'browser',
   transform: {
     jsx: { runtime: 'classic' },

@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * v2.1.0 tests for Grok (xAI subscription) integration:
  * - Pure xAI `/v1/models`, `/v1/models/{id}`, and Grok CLI billing/settings parsers
@@ -45,6 +46,8 @@ import type {
 import type { PillConfigSnapshot, StarapiClientApi } from '../src/client/remote.js'
 import { ThirdPartySettingsCard } from '../src/client/settings/SettingsCard.js'
 import { ThirdPartyUsagePill } from '../src/client/usage-pill.js'
+import { composerSlotProps, settingsSlotProps } from './helpers/slot-props.js'
+import { nodeText } from './helpers/text.js'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -587,13 +590,13 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
 
     let cardRenderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      cardRenderer = TestRenderer.create(<ThirdPartySettingsCard remote={{}} api={api} />)
+      cardRenderer = TestRenderer.create(<ThirdPartySettingsCard {...settingsSlotProps} remote={{}} api={api} />)
     })
     await settle()
 
     // Click "登入 SuperGrok / X Premium" and verify device code GROK-9988 renders
     const signInBtn = cardRenderer.root.find(
-      (n) => n.type === 'button' && n.children.some((c) => typeof c === 'string' && c.includes('登入 SuperGrok')),
+      (n) => n.type === 'button' && nodeText(n).includes('登入 SuperGrok'),
     )
     await act(async () => {
       signInBtn.props.onClick()
@@ -646,7 +649,7 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
     }
 
     const refreshBtn = cardRenderer.root.find(
-      (n) => n.type === 'button' && n.children.some((c) => typeof c === 'string' && c.includes('重新整理狀態')),
+      (n) => n.type === 'button' && nodeText(n).includes('重新整理狀態'),
     )
     await act(async () => {
       refreshBtn.props.onClick()
@@ -655,7 +658,7 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
 
     const providersJson = JSON.stringify(cardRenderer.toJSON())
     expect(providersJson).toContain('SuperGrok Plus')
-    expect(providersJson).toContain('31%')
+    expect(providersJson).toContain('69%')
 
     const tabs = cardRenderer.root.findAll((n) => n.type === 'button' && n.props.role === 'tab')
     await act(async () => {
@@ -678,12 +681,12 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
     }
     let pillRenderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      pillRenderer = TestRenderer.create(<ThirdPartyUsagePill store={store} api={api} />)
+      pillRenderer = TestRenderer.create(<ThirdPartyUsagePill {...composerSlotProps} store={store} api={api} />)
     })
     await settle()
     const pillJson = JSON.stringify(pillRenderer.toJSON())
     expect(pillJson).toContain('SuperGrok Plus')
-    expect(pillJson).toContain('31%')
+    expect(pillJson).toContain('69%')
 
     await act(async () => {
       pillRenderer.unmount()

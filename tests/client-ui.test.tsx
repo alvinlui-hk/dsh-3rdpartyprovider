@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * React component tests for `ThirdPartySettingsCard` (3 tabs, model toggles, advanced settings)
  * and `ThirdPartyUsagePill` (route filtering, wallet sharing, disable toggle).
@@ -16,6 +17,8 @@ import type {
 import type { PillConfigSnapshot, StarapiClientApi } from '../src/client/remote.js'
 import { ThirdPartySettingsCard } from '../src/client/settings/SettingsCard.js'
 import { ThirdPartyUsagePill } from '../src/client/usage-pill.js'
+import { composerSlotProps, settingsSlotProps } from './helpers/slot-props.js'
+import { nodeText } from './helpers/text.js'
 
 function makeEmptyGroup(id: GroupId): GroupStateView {
   const meta = GROUP_META[id]
@@ -204,7 +207,7 @@ describe('Web Client TSX components', () => {
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      renderer = TestRenderer.create(<ThirdPartySettingsCard remote={remote} api={api} />)
+      renderer = TestRenderer.create(<ThirdPartySettingsCard {...settingsSlotProps} remote={remote} api={api} />)
     })
 
     const text = JSON.stringify(renderer.toJSON())
@@ -244,7 +247,7 @@ describe('Web Client TSX components', () => {
     const saveBtn = renderer.root.find(
       (node) =>
         node.type === 'button'
-        && node.children.some((c) => typeof c === 'string' && c.includes('儲存高級設定')),
+        && nodeText(node).includes('儲存高級設定'),
     )
     await act(async () => {
       saveBtn.props.onClick()
@@ -297,7 +300,7 @@ describe('Web Client TSX components', () => {
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      renderer = TestRenderer.create(<ThirdPartySettingsCard remote={undefined} api={api} locale={enLocale} />)
+      renderer = TestRenderer.create(<ThirdPartySettingsCard {...settingsSlotProps} remote={undefined} api={api} locale={enLocale} />)
     })
     const html = JSON.stringify(renderer.toJSON())
     expect(html).toContain('Providers & Keys')
@@ -311,7 +314,7 @@ describe('Web Client TSX components', () => {
     const runBtn = renderer.root.find(
       (node) =>
         node.type === 'button'
-        && node.children.some((c) => typeof c === 'string' && c.includes('Run test')),
+        && nodeText(node).includes('Run test'),
     )
     await act(async () => {
       runBtn.props.onClick()
@@ -337,7 +340,7 @@ describe('Web Client TSX components', () => {
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      renderer = TestRenderer.create(<ThirdPartyUsagePill store={store} api={api} />)
+      renderer = TestRenderer.create(<ThirdPartyUsagePill {...composerSlotProps} store={store} api={api} />)
     })
 
     // Unrelated provider -> null
@@ -448,7 +451,7 @@ describe('Web Client TSX components', () => {
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      renderer = TestRenderer.create(<ThirdPartySettingsCard remote={remote} api={api} />)
+      renderer = TestRenderer.create(<ThirdPartySettingsCard {...settingsSlotProps} remote={remote} api={api} />)
     })
     await settle()
 
@@ -530,7 +533,7 @@ describe('Web Client TSX components', () => {
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      renderer = TestRenderer.create(<ThirdPartySettingsCard remote={remote} api={api} />)
+      renderer = TestRenderer.create(<ThirdPartySettingsCard {...settingsSlotProps} remote={remote} api={api} />)
     })
     await settle()
 
@@ -547,7 +550,7 @@ describe('Web Client TSX components', () => {
     const saveBtn = renderer.root.find(
       (node) =>
         node.type === 'button'
-        && node.children.some((c) => typeof c === 'string' && c.includes('儲存高級設定')),
+        && nodeText(node).includes('儲存高級設定'),
     )
     await act(async () => {
       saveBtn.props.onClick()

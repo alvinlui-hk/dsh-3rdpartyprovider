@@ -512,7 +512,7 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
     displayName: 'Qwen Token Plan',
     api: 'openai-responses',
     gateway: 'qwen',
-    defaultRoot: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+    defaultRoot: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
     baseFor: (root) => root,
     managedBaseUrl: () => undefined,
     compat: undefined,

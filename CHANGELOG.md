@@ -2,6 +2,39 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.5.0 — 2026-12-16
+
+Compatibility release for **DSH 0.3.0** (`0.3.0-rc.2`). DSH 0.3.0 refuses plugins whose
+`engines.dsh` excludes the running version, so 2.4.x disappeared from Settings after a DSH
+upgrade. This release widens the requirement and migrates the surfaces 0.3.0 changed.
+
+### Changed
+
+- **`engines.dsh` is now `^0.3.0-rc.2`** (was `>=0.2.2-rc.1 <0.3.0-0`); peer/dev dependencies on
+  `@deepseek-ai/dsh-llm`, `dsh-subprocess`, `dsh-typert-protocol`, `dsh-attachment` move to
+  `0.3.0-rc.2` and `@deepseek-ai/cordis` to `~4.2.0`. **DSH 0.2.x is no longer supported** — the
+  client now requires the React 19 runtime that 0.3.0 ships.
+- **Client runs on React 19.3** and **`dsh-provider-ui` 1.1.2** (was React 18 / kit 0.2.0). The
+  settings card is rebuilt on the kit's `SettingsPage` / `SettingsTabs` / `SettingsGroup` /
+  `SettingsRow` patterns; `ModelList` uses the new controlled `models` + `enabledIds` + `onToggle`
+  API; quota bars/pills use the kit's **remaining-percentage** `percent` prop and
+  `resolveQuotaTone(remaining, options)`; provider/composer registration uses the kit's
+  `DshClientContext` slot helpers (the obsolete `setPortalRequire` path is gone).
+- `build-client.mjs` externalizes `react/jsx-runtime` alongside `react` (the kit imports the
+  automatic JSX runtime from the DSH module table).
+- **Qwen Token Plan endpoint aligned to pi-ai 1.9.0**: the built-in `qwen-plan` scanning/root URL
+  moves from the legacy `token-plan.ap-southeast-1.maas.aliyuncs.com` to
+  `token-plan.maas.qwencloudapi.com/compatible-mode/v1`. The `/compatible-mode/v1` path is still
+  preserved verbatim by `rootFor()`.
+
+### Compatibility
+
+- Host-side provider logic (probing, `hiddenModels` sync, catalog protection, coding-plan quota,
+  Grok, Antigravity ACP adapter) is unchanged: the 0.3.0 `dsh-llm` / Typert / subprocess / cordis
+  APIs the plugin uses are backward-compatible, and the full host test suite passes on 0.3.0.
+- Existing keys, provider profiles, `hiddenModels`, and Antigravity accounts/sessions are preserved
+  (credential addresses and provider IDs unchanged).
+
 ## 2.4.2 — 2026-12-10
 
 Full-codebase audit, data-loss & security hardening, quota display fixes, and operational optimizations across relay, Grok, coding-plan, and Antigravity (ACP) modules.

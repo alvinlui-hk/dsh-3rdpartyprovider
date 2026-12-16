@@ -73,6 +73,9 @@ import { syncStatusText } from '../src/client/settings/ModelsTab.js'
 import { PlanQuotaPanel } from '../src/client/settings/PlanQuotaPanel.js'
 import { ThirdPartySettingsCard } from '../src/client/settings/SettingsCard.js'
 import { ThirdPartyUsagePill } from '../src/client/usage-pill.js'
+import { composerSlotProps, settingsSlotProps } from './helpers/slot-props.js'
+import { setupDom, teardownDom } from './helpers/dom.js'
+import { nodeText } from './helpers/text.js'
 import { AGY_CLIENT_INFO } from '../src/antigravity/protocol/agent-link.js'
 import { AntigravityHostController, openExternalUrl } from '../src/antigravity/host.js'
 import { extractExecutableFromTar, installAgyCli } from '../src/antigravity/runtime/agy-cli-install.js'
@@ -87,6 +90,7 @@ const activeBridges: McpToolBridge[] = []
 
 afterEach(async () => {
   vi.useRealTimers()
+  teardownDom()
   for (const bridge of activeBridges.splice(0)) {
     await bridge.close().catch(() => undefined)
   }
@@ -698,6 +702,7 @@ describe('4. Grok non-JSON response handling, billing fallback & UI quota severi
   })
 
   it('uses remaining-quota tone for Grok subscription bars in UsagePill (12% used -> ok, 95% used -> error)', async () => {
+    setupDom()
     const grokGroup: GroupStateView = {
       ...makeEmptyGroup('grok-xai'),
       configured: true,
@@ -709,26 +714,26 @@ describe('4. Grok non-JSON response handling, billing fallback & UI quota severi
       getSnapshot: () => ({ current: { provider: 'xai', model: 'grok-4.7' } }),
     }
 
-    // 12% consumed (88% remaining) -> ok tone (`data-tone` omitted on `.dpui-progress-fill`, NOT 'warn'/'error')
+    // 12% consumed (88% remaining) -> ok tone (`data-tone="ok"` on `.dp2-quota-mini-bar`)
     const lowUsed = createFakeClientApi({ 'grok-xai': grokGroup }, [], 12)
     let pillLow!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      pillLow = TestRenderer.create(<ThirdPartyUsagePill store={store} api={lowUsed.api} />)
+      pillLow = TestRenderer.create(<ThirdPartyUsagePill {...composerSlotProps} store={store} api={lowUsed.api} />)
     })
-    const lowFills = pillLow.root.findAll((n) => n.props?.className === 'dpui-progress-fill')
+    const lowFills = pillLow.root.findAll((n) => n.props?.className === 'dp2-quota-mini-bar')
     expect(lowFills.length).toBeGreaterThanOrEqual(1)
-    expect(lowFills[0]!.props['data-tone']).toBeUndefined()
+    expect(lowFills[0]!.props['data-tone']).toBe('ok')
     await act(async () => {
       pillLow.unmount()
     })
 
-    // 80% consumed (20% remaining) -> warn tone (`data-tone="warn"`)
+    // 80% consumed (20% remaining) -> warn tone (`data-tone="warn"`; new warnThreshold=30)
     const warnUsed = createFakeClientApi({ 'grok-xai': grokGroup }, [], 80)
     let pillWarn!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      pillWarn = TestRenderer.create(<ThirdPartyUsagePill store={store} api={warnUsed.api} />)
+      pillWarn = TestRenderer.create(<ThirdPartyUsagePill {...composerSlotProps} store={store} api={warnUsed.api} />)
     })
-    const warnFills = pillWarn.root.findAll((n) => n.props?.className === 'dpui-progress-fill')
+    const warnFills = pillWarn.root.findAll((n) => n.props?.className === 'dp2-quota-mini-bar')
     expect(warnFills[0]!.props['data-tone']).toBe('warn')
     await act(async () => {
       pillWarn.unmount()
@@ -738,9 +743,9 @@ describe('4. Grok non-JSON response handling, billing fallback & UI quota severi
     const highUsed = createFakeClientApi({ 'grok-xai': grokGroup }, [], 95)
     let pillHigh!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      pillHigh = TestRenderer.create(<ThirdPartyUsagePill store={store} api={highUsed.api} />)
+      pillHigh = TestRenderer.create(<ThirdPartyUsagePill {...composerSlotProps} store={store} api={highUsed.api} />)
     })
-    const highFills = pillHigh.root.findAll((n) => n.props?.className === 'dpui-progress-fill')
+    const highFills = pillHigh.root.findAll((n) => n.props?.className === 'dp2-quota-mini-bar')
     expect(highFills[0]!.props['data-tone']).toBe('error')
     await act(async () => {
       pillHigh.unmount()
@@ -883,6 +888,7 @@ describe('5. Controller fault isolation, stream error redaction & Client UI sett
   })
 
   it('PlanQuotaPanel skips background interval polling when active={false} and SettingsCard preserves unmanaged roots and antigravity keys', async () => {
+    setupDom()
     vi.useFakeTimers()
     const planView: PlanUsageView = {
       provider: 'zai',
@@ -961,7 +967,7 @@ describe('5. Controller fault isolation, stream error redaction & Client UI sett
 
     let card!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      card = TestRenderer.create(<ThirdPartySettingsCard remote={remote} api={api} />)
+      card = TestRenderer.create(<ThirdPartySettingsCard {...settingsSlotProps} remote={remote} api={api} />)
     })
     const tabs = card.root.findAll((node) => node.type === 'button' && node.props.role === 'tab')
     await act(async () => {
@@ -976,9 +982,7 @@ describe('5. Controller fault isolation, stream error redaction & Client UI sett
       agyCliInput.props.onChange({ target: { value: '/opt/bin/agy' } })
     })
     const saveBtn = card.root.find(
-      (node) =>
-        node.type === 'button'
-        && node.children.some((c) => typeof c === 'string' && c.includes('儲存高級設定')),
+      (node) => node.type === 'button' && nodeText(node).includes('儲存高級設定'),
     )
     await act(async () => {
       saveBtn.props.onClick()

@@ -34,6 +34,9 @@ import type { StarapiClientApi } from '../remote.js'
 
 const DEFAULT_T = createStaticTranslator('zh')
 
+const MUTED_STYLE: React.CSSProperties = { color: 'var(--dpui-muted)' }
+const DESC_STYLE: React.CSSProperties = { color: 'var(--dpui-subtle)', fontSize: 'var(--dpui-fs-xs, 12px)' }
+
 function GatewayUsageBar({
   api,
   gateway,
@@ -106,7 +109,7 @@ function GatewayUsageBar({
         borderTop: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.16))',
       }}
     >
-      <span className="dpui-muted">
+      <span style={MUTED_STYLE}>
         {balanceText
           ? t('usage.inlineSummary', {
               balance: balanceText,
@@ -267,12 +270,12 @@ function GroupProviderCard({
               <Tag>{t('badge.modelsCount', { visible: visibleModels, total: totalModels })}</Tag>
             ) : null}
           </Row>
-          <span className="dpui-muted" style={{ fontSize: '11px' }}>
+          <span style={{ ...MUTED_STYLE, fontSize: '11px' }}>
             {state?.baseURL ?? meta.defaultRoot}
           </span>
         </Row>
 
-        <p className="dpui-muted" style={{ margin: 0 }}>
+        <p style={{ ...MUTED_STYLE, margin: 0 }}>
           {t(`group.intro.${groupId}`)}
           {!configured && keySet && !editingKey ? ` ${t('group.storedKeyHint')}` : ''}
         </p>
@@ -301,10 +304,10 @@ function GroupProviderCard({
               </Notice>
             ) : null}
             {report.dropped.length > 0 ? (
-              <span className="dpui-muted">{t('note.dropped', { models: report.dropped.join(', ') })}</span>
+              <span style={MUTED_STYLE}>{t('note.dropped', { models: report.dropped.join(', ') })}</span>
             ) : null}
             {report.skipped.length > 0 ? (
-              <span className="dpui-muted">{t('note.skipped', { models: report.skipped.join(', ') })}</span>
+              <span style={MUTED_STYLE}>{t('note.skipped', { models: report.skipped.join(', ') })}</span>
             ) : null}
           </div>
         ) : null}
@@ -477,7 +480,8 @@ function GrokSubscriptionBar({
       : sub?.period === 'monthly'
         ? t('grok.usage.monthly')
         : t('grok.usage.quota')
-  const tone = sub ? resolveQuotaTone(Math.max(0, 100 - sub.percent)) : 'idle'
+  const remaining = sub ? Math.max(0, 100 - sub.percent) : undefined
+  const tone = sub ? resolveQuotaTone(remaining) : 'idle'
 
   const metaItems: string[] = []
   if (sub?.resetAt) metaItems.push(t('grok.usage.resetInline', { time: formatShortTime(sub.resetAt) }))
@@ -501,9 +505,9 @@ function GrokSubscriptionBar({
       <Row between>
         <Row>
           {sub?.plan ? <Tag tone="brand">{sub.plan}</Tag> : null}
-          <span className="dpui-muted">
+          <span style={MUTED_STYLE}>
             {sub
-              ? `${periodLabel} · ${sub.percent}%`
+              ? `${periodLabel} · ${remaining}%`
               : snap?.status === 'error'
                 ? snap.error
                   ? formatErrorText(t, { code: snap.error.code, detail: snap.error.detail }, 'xAI')
@@ -518,9 +522,9 @@ function GrokSubscriptionBar({
 
       {sub ? (
         <>
-          <QuotaProgressBar pct={sub.percent} tone={tone} label={`${periodLabel} ${sub.percent}%`} />
+          <QuotaProgressBar percent={remaining} tone={tone} label={`${periodLabel} ${remaining}%`} />
           {metaItems.length > 0 ? (
-            <span className="dpui-muted" style={{ fontSize: '11px' }}>
+            <span style={{ ...MUTED_STYLE, fontSize: '11px' }}>
               {metaItems.join(' · ')}
             </span>
           ) : null}
@@ -653,12 +657,12 @@ function GrokProviderCard({
               <Tag>{t('badge.modelsCount', { visible: visibleModels, total: totalModels })}</Tag>
             ) : null}
           </Row>
-          <span className="dpui-muted" style={{ fontSize: '11px' }}>
+          <span style={{ ...MUTED_STYLE, fontSize: '11px' }}>
             {meta.defaultRoot}
           </span>
         </Row>
 
-        <p className="dpui-muted" style={{ margin: 0 }}>
+        <p style={{ ...MUTED_STYLE, margin: 0 }}>
           {t('group.intro.grok-xai')}
         </p>
 
@@ -673,7 +677,6 @@ function GrokProviderCard({
             </Notice>
             {codeNotice?.code ? (
               <CodeBlock
-                copyable
                 copyText={codeNotice.code}
                 copyLabel={t('grok.action.copyCode')}
                 copiedLabel={t('grok.action.copied')}
@@ -852,7 +855,7 @@ export function CatalogProvidersTab({
 }) {
   return (
     <div style={{ display: 'grid', gap: '12px' }}>
-      <span className="dpui-muted">{t('catalog.tabIntro')}</span>
+      <span style={MUTED_STYLE}>{t('catalog.tabIntro')}</span>
       {CATALOG_GROUP_IDS.map((id) => (
         <CatalogProviderCard
           key={id}
@@ -999,7 +1002,7 @@ function CatalogProviderCard({
           </Row>
         </Row>
 
-        <p className="dpui-muted" style={{ margin: 0 }}>
+        <p style={{ ...MUTED_STYLE, margin: 0 }}>
           {t(`catalog.intro.${groupId}`)}
         </p>
 
@@ -1048,7 +1051,7 @@ function CatalogProviderCard({
           </Notice>
         ) : null}
 
-        <span className="dpui-field-desc">{t('catalog.appendOnlyHint')}</span>
+        <span style={DESC_STYLE}>{t('catalog.appendOnlyHint')}</span>
 
         <PlanQuotaPanel provider={PLAN_PROVIDER_FOR_GROUP[groupId]} api={api} active={active} t={t} />
       </div>

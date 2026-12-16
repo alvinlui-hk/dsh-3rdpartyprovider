@@ -13,7 +13,7 @@ import {
   Row,
   Select,
 } from 'dsh-provider-ui'
-import type { ModelListItem } from 'dsh-provider-ui'
+import type { ModelItem } from 'dsh-provider-ui'
 import {
   AGY_HIDDEN_PREFIX,
   AGY_PROVIDER_ID,
@@ -36,6 +36,9 @@ import type { TranslateFn } from '../i18n.js'
 import type { StarapiClientApi } from '../remote.js'
 
 const DEFAULT_T = createStaticTranslator('zh')
+
+const MUTED_STYLE: React.CSSProperties = { color: 'var(--dpui-muted)' }
+const DESC_STYLE: React.CSSProperties = { color: 'var(--dpui-subtle)', fontSize: 'var(--dpui-fs-xs, 12px)' }
 
 function effectiveContextTokens(model: GroupModelView): number | null {
   if (typeof model.contextWindow === 'number') return model.contextWindow
@@ -168,7 +171,7 @@ function QuickTestCard({
       <div style={{ display: 'grid', gap: '10px' }}>
         <div style={{ display: 'grid', gap: '2px' }}>
           <strong>{t('test.title')}</strong>
-          <span className="dpui-muted">{t('test.desc')}</span>
+          <span style={MUTED_STYLE}>{t('test.desc')}</span>
         </div>
 
         <div
@@ -329,7 +332,11 @@ export function ModelsTab({
   t?: TranslateFn
 }) {
   const hiddenSet = new Set(hiddenModels)
-  const items: ModelListItem[] = []
+  const models: ModelItem[] = []
+  const enabledIds: string[] = []
+  const trackEnabled = (hideKey: string): void => {
+    if (!hiddenSet.has(hideKey)) enabledIds.push(hideKey)
+  }
 
   for (const groupId of GROUP_IDS) {
     const groupState = groups[groupId]
@@ -362,16 +369,17 @@ export function ModelsTab({
         metaParts.push(t('models.effortsMeta', { value: fixedText }))
       }
 
-      const titleLines: string[] = [`${groupTitle} · ${model.name ? `${model.name} (${model.id})` : model.id}`]
+      // The v1.x ModelItem has no hover `title`; keep the cached / long-context price details
+      // visible by appending them to the meta line instead of dropping them.
       if (model.pricing) {
         if (model.pricing.cachedInput !== undefined) {
-          titleLines.push(t('models.cachedPriceTitle', { price: formatUsdPerMillion(model.pricing.cachedInput) }))
+          metaParts.push(t('models.cachedPriceTitle', { price: formatUsdPerMillion(model.pricing.cachedInput) }))
         }
         if (
           model.pricing.longContextThreshold !== undefined
           && (model.pricing.longContextInput !== undefined || model.pricing.longContextOutput !== undefined)
         ) {
-          titleLines.push(
+          metaParts.push(
             t('models.longCtxPriceTitle', {
               threshold: formatTokens(model.pricing.longContextThreshold),
               input: formatUsdPerMillion(model.pricing.longContextInput),
@@ -381,15 +389,15 @@ export function ModelsTab({
         }
       }
 
-      items.push({
+      trackEnabled(model.hideKey)
+      models.push({
         id: model.hideKey,
         name: model.name ? `${model.name} (${model.id})` : model.id,
         group: groupTitle,
-        enabled: !hiddenSet.has(model.hideKey),
-        title: titleLines.join('\n'),
+        disabled,
         ...(model.verified === false
           ? {
-              badges: [
+              tags: [
                 {
                   label: model.reason ? `${t('models.unverifiedTag')} (${model.reason})` : t('models.unverifiedTag'),
                   tone: 'warn' as const,
@@ -397,7 +405,7 @@ export function ModelsTab({
               ],
             }
           : {}),
-        meta: metaParts,
+        meta: metaParts.join(' · '),
       })
     }
   }
@@ -439,25 +447,23 @@ export function ModelsTab({
       }
 
       const displayName = row.name && row.name !== row.id ? `${row.name} (${row.id})` : row.id
-      items.push({
+      trackEnabled(row.hideKey)
+      models.push({
         id: row.hideKey,
         name: displayName,
         group: agyGroupTitle,
-        enabled: !hiddenSet.has(row.hideKey),
-        title: row.inCatalog
-          ? `${agyGroupTitle} · ${displayName}`
-          : `${agyGroupTitle} · ${row.id} · ${t('agy.models.notInCatalog')}`,
+        disabled,
         ...(!row.inCatalog
           ? {
-              badges: [{ label: t('agy.models.notInCatalog'), tone: 'warn' as const }],
+              tags: [{ label: t('agy.models.notInCatalog'), tone: 'warn' as const }],
             }
           : {}),
-        meta: metaParts,
+        meta: metaParts.join(' · '),
       })
     }
   }
 
-  const hiddenCount = items.filter((item) => !item.enabled).length
+  const hiddenCount = models.length - enabledIds.length
   const syncRows: Array<{ id: string; text: string; problem: boolean }> = GROUP_IDS.filter(
     (id) => groups[id]?.configured,
   ).map((id) => ({
@@ -510,8 +516,7 @@ export function ModelsTab({
             <span
               key={row.id}
               data-sync-problem={row.problem ? 'true' : 'false'}
-              className={row.problem ? undefined : 'dpui-muted'}
-              style={row.problem ? { color: 'var(--dpui-warn, #c2410c)' } : undefined}
+              style={row.problem ? { color: 'var(--dpui-warning, #c2410c)' } : MUTED_STYLE}
             >
               {t(`group.title.${row.id}`)} · {row.text}
             </span>
@@ -519,26 +524,29 @@ export function ModelsTab({
         </div>
       ) : null}
 
+      <span style={MUTED_STYLE}>{t('models.hint')}</span>
+
       <ModelList
-        items={items}
-        disabled={disabled}
-        searchable={items.length > 0}
-        hint={t('models.hint')}
-        emptyText={t('models.empty')}
-        noMatchText={t('models.noMatch')}
-        clearSearchLabel={t('models.clearSearch')}
+        models={models}
+        enabledIds={enabledIds}
+        onToggle={(id) => onToggle(id)}
+        onBatchToggle={(ids, enabled) => (enabled ? onSelectAll(ids) : onSelectNone(ids))}
+        searchable={models.length > 0}
         searchPlaceholder={t('models.searchPlaceholder')}
+        clearLabel={t('models.clearSearch')}
+        emptyState={t('models.empty')}
+        noMatchesState={t('models.noMatch')}
         onRefresh={onRefresh}
         refreshing={refreshing}
         refreshLabel={t('models.refresh')}
         refreshingLabel={t('models.refreshing')}
-        onToggle={(id) => onToggle(id)}
-        onSelectAll={onSelectAll}
-        onSelectNone={onSelectNone}
-        selectAllLabel={t('models.selectAll')}
-        selectNoneLabel={t('models.selectNone')}
-        warning={items.length > 0 && hiddenCount === items.length ? t('models.allHiddenWarn') : undefined}
+        enableAllLabel={t('models.selectAll')}
+        disableAllLabel={t('models.selectNone')}
       />
+
+      {models.length > 0 && hiddenCount === models.length ? (
+        <Notice kind="warn">{t('models.allHiddenWarn')}</Notice>
+      ) : null}
 
       {api ? (
         <QuickTestCard

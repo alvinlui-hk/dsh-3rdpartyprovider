@@ -2,7 +2,8 @@
  * 3rdPartyProvider Settings Card (4 tabs: `Providers & Keys` / `Antigravity` / `Models` / `Connection & Advanced`).
  */
 import React from 'react'
-import { Button, DirtyBar, Notice, ProviderShell } from 'dsh-provider-ui'
+import { Button, DirtyBar, Notice, SettingsPage, SettingsTabs } from 'dsh-provider-ui'
+import type { DshSettingsSectionProps } from 'dsh-provider-ui'
 import {
   agyModelHideKey,
   CATALOG_GROUP_IDS,
@@ -48,17 +49,19 @@ function isMatchingNamespaceId(ns: string | undefined, activeNs: string | null):
 
 const DEFAULT_ADVANCED = extractAdvancedSettings(undefined)
 
+type SettingsTabId = 'providers' | 'antigravity' | 'catalog' | 'models' | 'advanced'
+
 export function ThirdPartySettingsCard({
   remote,
   api,
   locale,
-}: {
+}: DshSettingsSectionProps & {
   remote: ClientContextLike['remote']
   api: StarapiClientApi
   locale?: ClientLocaleServiceLike
 }) {
   const t = useClientTranslator(locale)
-  const [tab, setTab] = React.useState<'providers' | 'antigravity' | 'catalog' | 'models' | 'advanced'>('providers')
+  const [tab, setTab] = React.useState<SettingsTabId>('providers')
   const [groups, setGroups] = React.useState<Partial<Record<GroupId, GroupStateView>>>({})
   const [agyAccounts, setAgyAccounts] = React.useState<AccountsResult | null>(null)
   const [agyModels, setAgyModels] = React.useState<ModelsResult | null>(null)
@@ -483,19 +486,21 @@ export function ThirdPartySettingsCard({
   const totalVisibleModels = visibleRelayAndGrokModels + visibleAgyModels
 
   return (
-    <ProviderShell
+    <SettingsPage
       className="thirdparty-settings-card"
       title={t('settings.title')}
-      subtitle={t('settings.subtitle')}
-      headerExtra={
+      description={t('settings.subtitle')}
+      actions={
         <Button size="sm" disabled={refreshingStates} onClick={() => { void loadStates(true) }}>
           {refreshingStates ? t('models.refreshing') : t('action.refreshAll')}
         </Button>
       }
-      activeTab={tab}
-      onTabChange={setTab}
-      tablistAriaLabel={t('settings.tablist')}
-      tabs={[
+    >
+      <SettingsTabs<SettingsTabId>
+        value={tab}
+        onChange={setTab}
+        ariaLabel={t('settings.tablist')}
+        tabs={[
         {
           id: 'providers',
           label: `${t('settings.tab.providers')}${totalConfigured > 0 ? ` (${totalConfigured})` : ''}`,
@@ -587,7 +592,7 @@ export function ThirdPartySettingsCard({
               <DirtyBar
                 dirty={advDirty}
                 saving={saving}
-                canSave={advValid && writable}
+                disabled={!(advValid && writable)}
                 saveLabel={t('settings.saveAdvanced')}
                 savingLabel={t('settings.saving')}
                 discardLabel={t('settings.discard')}
@@ -597,7 +602,8 @@ export function ThirdPartySettingsCard({
             </>
           ),
         },
-      ]}
-    />
+        ]}
+      />
+    </SettingsPage>
   )
 }

@@ -13,6 +13,9 @@ import type { TranslateFn } from '../i18n.js'
 
 const POLL_MS = 60_000
 
+const MUTED_STYLE: React.CSSProperties = { color: 'var(--dpui-muted)' }
+const DESC_STYLE: React.CSSProperties = { color: 'var(--dpui-subtle)', fontSize: 'var(--dpui-fs-xs, 12px)' }
+
 function num(value: unknown): number | undefined {
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
   if (typeof value === 'string') {
@@ -43,19 +46,19 @@ function Bar({ percent, label, resetAt, used, total }: {
   return (
     <div style={{ display: 'grid', gap: '4px' }}>
       <Row between>
-        <span className="dpui-muted">{label}{counts}</span>
+        <span style={MUTED_STYLE}>{label}{counts}</span>
         <Tag tone={tone}>{pct === undefined ? '—' : `${pct}%`}</Tag>
       </Row>
-      <div style={{ height: 6, borderRadius: 3, background: 'var(--dpui-fill-subtle, #eee)', overflow: 'hidden' }}>
+      <div style={{ height: 6, borderRadius: 3, background: 'var(--dpui-track, #eee)', overflow: 'hidden' }}>
         <div
           style={{
             width: `${pct ?? 0}%`,
             height: '100%',
-            background: tone === 'error' ? 'var(--dpui-danger, #d33)' : tone === 'warn' ? 'var(--dpui-warning, #d90)' : 'var(--dpui-accent, #3a7)',
+            background: tone === 'error' ? 'var(--dpui-error, #d33)' : tone === 'warn' ? 'var(--dpui-warning, #d90)' : 'var(--dpui-accent, #3a7)',
           }}
         />
       </div>
-      {resetAt ? <span className="dpui-field-desc">{new Date(resetAt).toLocaleString()}</span> : null}
+      {resetAt ? <span style={DESC_STYLE}>{new Date(resetAt).toLocaleString()}</span> : null}
     </div>
   )
 }
@@ -163,7 +166,7 @@ export function PlanQuotaPanel({
                 <Bar label={t('plan.week')} percent={num(usage.weekPercent)} resetAt={str(usage.weekResetAt)} used={num(usage.weekUsed)} total={num(usage.weekTotal)} />
               ) : null}
               {num(usage.remainingDays) !== undefined ? (
-                <span className="dpui-field-desc">{t('plan.remainingDays', { days: num(usage.remainingDays)! })}</span>
+                <span style={DESC_STYLE}>{t('plan.remainingDays', { days: num(usage.remainingDays)! })}</span>
               ) : null}
             </>
           ) : (
@@ -187,7 +190,7 @@ export function PlanQuotaPanel({
                 />
               ) : null}
               {provider === 'zai' && num(usage.searchesTotal) !== undefined ? (
-                <span className="dpui-field-desc">
+                <span style={DESC_STYLE}>
                   {t('plan.searches', {
                     used: num(usage.searchesUsed) ?? 0,
                     total: num(usage.searchesTotal)!,
@@ -209,7 +212,7 @@ export function PlanQuotaPanel({
             </Row>
           ) : (
             <>
-              <span className="dpui-field-desc">{t('plan.qwenHint')}</span>
+              <span style={DESC_STYLE}>{t('plan.qwenHint')}</span>
               <Row>
                 {pending ? (
                   <Button disabled={busy} onClick={() => { void act(() => api.planCancel()) }}>

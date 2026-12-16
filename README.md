@@ -78,7 +78,7 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 
 ## 安裝
 
-需要 DeepSeek Harness `0.2.2-rc.1` 或以上，同有 Web 介面嘅 profile（Desktop 或 `dsh web`）。插件係 DSH bundle，請用 DSH 插件管理器安裝；單獨喺其他資料夾執行 `npm install` 唔會將插件加入 DSH profile。
+需要 DeepSeek Harness **`0.3.0-rc.2` 或以上**（2.5.0 起改用 React 19 客戶端運行時，唔再支援 DSH 0.2.x），同有 Web 介面嘅 profile（Desktop 或 `dsh web`）。插件係 DSH bundle，請用 DSH 插件管理器安裝；單獨喺其他資料夾執行 `npm install` 唔會將插件加入 DSH profile。
 
 > **注意**：v2.0 起改用 TypeScript + `rolldown` 構建，Git 倉庫唔提交 `dist/`，因此**唔支援直接貼 `github:` 或 GitHub source archive 網址安裝 v2.x**；請用下面嘅 **npm 包名** 或 **GitHub Release 附帶嘅 `.tgz` 檔案網址** 安裝。v1.3.x 嘅 tag archive 仍然可以照舊安裝。
 
@@ -89,32 +89,32 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@2.4.2
+@alvinlui-hk/dsh-starapi@2.5.0
 ```
 
 或者用 CLI：
 
 ```bash
-dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.4.2
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.5.0
 ```
 
 `dsh plugin` 後面嘅參數會直接傳俾 pnpm。如果 `dsh` 唔喺 PATH，Windows 嘅 launcher 喺 `%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`（macOS 位置未核實，請喺 app bundle 入面搵）。
 
-安裝後確認版本係 `2.4.2`，而且只有一個 `starapi` entry。
+安裝後確認版本係 `2.5.0`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
 
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
 
 ```text
-https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.4.2/alvinlui-hk-dsh-starapi-2.4.2.tgz
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.5.0/alvinlui-hk-dsh-starapi-2.5.0.tgz
 ```
 
 如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法三：用 DSH 入面嘅 Agent
 
-要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.4.2` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.4.2、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.5.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.5.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
 
 ### 方法四：由本地源碼構建安裝
 

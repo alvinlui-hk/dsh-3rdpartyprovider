@@ -80,7 +80,7 @@ describe('catalog endpoint wiring', () => {
     const mm = FAMILIES.minimax
 
     expect(catalogModelsUrl(qwen, qwen.defaultRoot)).toBe(
-      'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/models',
+      'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/models',
     )
     expect(catalogModelsUrl(zai, zai.defaultRoot)).toBe('https://api.z.ai/api/coding/paas/v4/models')
     // MiniMax's built-in route is the Anthropic surface.
@@ -97,7 +97,7 @@ describe('catalog endpoint wiring', () => {
   it('keeps the /v1 path of built-in endpoints (relay normalization would 404 Qwen)', () => {
     // Regression: rootFor() used normalizeBaseURL(), which strips a trailing /v1.
     expect(rootFor(FAMILIES['qwen-plan'])).toBe(
-      'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+      'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
     )
     expect(catalogModelsUrl(FAMILIES['qwen-plan'], rootFor(FAMILIES['qwen-plan']))).toMatch(/\/compatible-mode\/v1\/models$/)
     expect(rootFor(FAMILIES.zai)).toBe('https://api.z.ai/api/coding/paas/v4')

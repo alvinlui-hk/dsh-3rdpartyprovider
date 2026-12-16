@@ -122,7 +122,7 @@ export const GROUP_META: Readonly<Record<GroupId, GroupStaticMeta>> = {
     gateway: 'qwen',
     relayLabel: 'Qwen',
     displayName: 'Qwen Token Plan',
-    defaultRoot: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+    defaultRoot: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
     authKind: 'catalog-key',
   },
   zai: {

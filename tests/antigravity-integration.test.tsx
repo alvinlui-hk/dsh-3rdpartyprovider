@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * v2.2.0 End-to-End Integration Suite for Google Antigravity (ACP) inside 3rdPartyProvider:
  * - `DUPLICATE_ADAPTER` graceful conflict detection (never crashes StarAPI/RC/Grok)
@@ -27,6 +28,8 @@ import { createStarapiClientApi } from '../src/client/remote.js'
 import type { StarapiClientApi } from '../src/client/remote.js'
 import { ThirdPartySettingsCard } from '../src/client/settings/SettingsCard.js'
 import { ThirdPartyUsagePill } from '../src/client/usage-pill.js'
+import { composerSlotProps, settingsSlotProps } from './helpers/slot-props.js'
+import { nodeText } from './helpers/text.js'
 import type {
   AccountsResult,
   AllStatesResult,
@@ -645,7 +648,7 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
 
     let renderer!: TestRenderer.ReactTestRenderer
     await act(async () => {
-      renderer = TestRenderer.create(<ThirdPartySettingsCard remote={remote} api={api} />)
+      renderer = TestRenderer.create(<ThirdPartySettingsCard {...settingsSlotProps} remote={remote} api={api} />)
     })
     await settle()
 
@@ -670,7 +673,7 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
     const switchAccBtn = renderer.root.find(
       (node) =>
         node.type === 'button'
-        && node.children.some((c) => typeof c === 'string' && c.includes('切換使用')),
+        && nodeText(node).includes('切換使用'),
     )
     await act(async () => {
       switchAccBtn.props.onClick()
@@ -692,7 +695,7 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
     const runTestBtn = renderer.root.find(
       (node) =>
         node.type === 'button'
-        && node.children.some((c) => typeof c === 'string' && c.includes('發送測試')),
+        && nodeText(node).includes('發送測試'),
     )
     await act(async () => {
       runTestBtn.props.onClick()
@@ -718,7 +721,7 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
     const compactBtn = renderer.root.find(
       (node) =>
         node.type === 'button'
-        && node.children.some((c) => typeof c === 'string' && c.includes('壓縮空閒會話')),
+        && nodeText(node).includes('壓縮空閒會話'),
     )
     await act(async () => {
       compactBtn.props.onClick()
@@ -737,7 +740,7 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
     const saveBtn = renderer.root.find(
       (node) =>
         node.type === 'button'
-        && node.children.some((c) => typeof c === 'string' && c.includes('儲存高級設定')),
+        && nodeText(node).includes('儲存高級設定'),
     )
     await act(async () => {
       saveBtn.props.onClick()
@@ -763,7 +766,7 @@ describe('v2.2.0 Client UI: 4th Antigravity tab, ModelsTab integration, Advanced
       getSnapshot: () => ({ current: { provider: 'antigravity-acp', model: 'gemini-4-carbon' } }),
     }
     await act(async () => {
-      pillRenderer = TestRenderer.create(<ThirdPartyUsagePill store={store} api={api} />)
+      pillRenderer = TestRenderer.create(<ThirdPartyUsagePill {...composerSlotProps} store={store} api={api} />)
     })
     await settle()
 
