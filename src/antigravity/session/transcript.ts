@@ -23,7 +23,7 @@ import type {
 } from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { agyLlmError, withAbort } from '../runtime/abort.js'
+import { AGY_ABORTED_CODE, AGY_UNSUPPORTED_CONTENT_CODE, agyLlmError, withAbort } from '../runtime/abort.js'
 import { renderToolSignatures } from './tool-args.js'
 
 const MESSAGE_OPEN_PREFIX = '<dsh-message role="'
@@ -159,9 +159,48 @@ export function encodeMessage(message: RequestMessage): string {
   return `${MESSAGE_OPEN_PREFIX}${message.role}${MESSAGE_OPEN_SUFFIX}${json}${MESSAGE_CLOSE}`
 }
 
+/** 开启新一轮且绝非步间宿主通知的直接请求来源（对齐 DSH `MessageSourceMap`）。 */
+const DIRECT_REQUEST_SOURCE_KINDS = new Set([
+  'user',
+  'goal',
+  'schedule',
+  'im',
+  'webhook',
+  'retry',
+  'session-auto-resume',
+])
+
+/** 子智能体/团队中继任务消息来源：在无直接用户消息的纯子会话中充当主请求，但在主会话工具续轮期间仍视为宿主通知。 */
+const AGENT_RELAY_SOURCE_KINDS = new Set(['agent-message', 'team-message', 'subagent', 'send_message'])
+
+function readMessageSourceRecord(message: RequestMessage): Record<string, unknown> | undefined {
+  const source = (message as { readonly source?: unknown }).source
+  return typeof source === 'object' && source !== null && !Array.isArray(source)
+    ? (source as Record<string, unknown>)
+    : undefined
+}
+
 function readMessageSourceKind(message: RequestMessage): string | undefined {
-  const source = (message as { readonly source?: { readonly kind?: unknown } }).source
+  const source = readMessageSourceRecord(message)
   return source && typeof source.kind === 'string' ? source.kind : undefined
+}
+
+/** 真实请求（含 `/goal` 自动续轮与定时/IM/Webhook 请求）开启新轮次；宿主上下文通知不改变当前请求归属。 */
+export function isDirectUserRequest(message: RequestMessage): boolean {
+  if (message.role !== 'user') return false
+  const rawSource = (message as { readonly source?: unknown }).source
+  if (rawSource === undefined) return true
+  const source = readMessageSourceRecord(message)
+  if (!source) return false
+  return typeof source.kind === 'string' && DIRECT_REQUEST_SOURCE_KINDS.has(source.kind)
+}
+
+/** 判断用户侧消息是否为直接请求或子智能体/团队中继驱动源。 */
+export function isTurnDriverRequest(message: RequestMessage): boolean {
+  if (isDirectUserRequest(message)) return true
+  if (message.role !== 'user') return false
+  const kind = readMessageSourceKind(message)
+  return kind !== undefined && AGENT_RELAY_SOURCE_KINDS.has(kind)
 }
 
 /**
@@ -170,9 +209,12 @@ function readMessageSourceKind(message: RequestMessage): string | undefined {
  */
 export function isAuxiliaryUserInjection(message: RequestMessage): boolean {
   if (message.role !== 'user') return false
+  if (isTurnDriverRequest(message)) return false
   const kind = readMessageSourceKind(message)
-  if (kind === undefined || kind === 'user') return false
   if (kind === 'compact-checkpoint') return true
+  const source = readMessageSourceRecord(message)
+  const form = source && typeof source.form === 'string' ? source.form : undefined
+  if (form === 'notice' || form === 'snapshot' || form === 'catalog') return true
   if (message.content.length === 0) return false
   return message.content.every(
     (block) =>
@@ -223,9 +265,11 @@ function pickUserRequestInRange(
 ): RequestMessage | undefined {
   for (let index = end - 1; index >= start; index -= 1) {
     const message = messages[index]
-    if (!message || message.role !== 'user') continue
-    const kind = readMessageSourceKind(message)
-    if (kind === undefined || kind === 'user') return message
+    if (message && isDirectUserRequest(message)) return message
+  }
+  for (let index = end - 1; index >= start; index -= 1) {
+    const message = messages[index]
+    if (message && isTurnDriverRequest(message)) return message
   }
   for (let index = end - 1; index >= start; index -= 1) {
     const message = messages[index]
@@ -293,7 +337,7 @@ async function loadValidatedImage(
   ref: ImageAttachmentRef,
   options: ImageContentOptions,
 ): Promise<ValidatedImagePayload> {
-  if (options.signal?.aborted) throw agyLlmError('图像读取已取消', 'AGY_ABORTED')
+  if (options.signal?.aborted) throw agyLlmError('图像读取已取消', AGY_ABORTED_CODE)
   if (!options.supported || !options.readImage) {
     throw agyLlmError('当前 ACP 连接或 DSH 附件服务不支持图像读取，无法发送这张图片；请连接支持图像的 ACP 服务后重试', 'AGY_IMAGE_UNAVAILABLE')
   }
@@ -341,7 +385,7 @@ async function imageContent(
   options: ImageContentOptions,
   cache?: Map<string, ValidatedImagePayload>,
 ): Promise<ContentBlock> {
-  if (options.signal?.aborted) throw agyLlmError('图像读取已取消', 'AGY_ABORTED')
+  if (options.signal?.aborted) throw agyLlmError('图像读取已取消', AGY_ABORTED_CODE)
   if (block.offloaded) {
     return textBlock(offloadedImageText(block.attachment, options.resolveImageAccess?.(block.attachment)))
   }
@@ -407,11 +451,11 @@ async function appendMessageContent(
     }
   }
   for (const message of messages) {
-    if (options.signal?.aborted) throw agyLlmError('图像读取已取消', 'AGY_ABORTED')
+    if (options.signal?.aborted) throw agyLlmError('图像读取已取消', AGY_ABORTED_CODE)
     content.push(textBlock(encodeMessage(message)))
     for (const block of message.content) {
       if (block.type === 'image') content.push(await imageContent(block, options, cache))
-      else if (block.type === 'file') throw agyLlmError('文件引用必须先由 DSH 投影为可读文本', 'AGY_UNSUPPORTED_CONTENT')
+      else if (block.type === 'file') throw agyLlmError('文件引用必须先由 DSH 投影为可读文本', AGY_UNSUPPORTED_CONTENT_CODE)
     }
   }
 }
@@ -524,11 +568,16 @@ export function fitMessagesToBudget(
   }
   if (dropped > 0) total += markerBytes
 
-  let lastTool = -1
+  let lastAssistant = -1
   for (let index = messages.length - 1; index > latestIndex; index -= 1) {
-    if (messages[index]?.role === 'tool') { lastTool = index; break }
+    if (messages[index]?.role === 'assistant') { lastAssistant = index; break }
   }
-  for (let index = latestIndex + 1; index < lastTool && total > budget; index += 1) elide(index)
+  if (lastAssistant < 0) {
+    for (let index = messages.length - 1; index > latestIndex; index -= 1) {
+      if (messages[index]?.role === 'tool') { lastAssistant = index; break }
+    }
+  }
+  for (let index = latestIndex + 1; index < lastAssistant && total > budget; index += 1) elide(index)
 
   const result: RequestMessage[] = []
   let markerInserted = false
@@ -585,7 +634,7 @@ export async function buildToolResultContent(
 ): Promise<CallToolResult['content']> {
   const content: CallToolResult['content'] = []
   for (const block of blocks) {
-    if (options.signal?.aborted) throw agyLlmError('图像读取已取消', 'AGY_ABORTED')
+    if (options.signal?.aborted) throw agyLlmError('图像读取已取消', AGY_ABORTED_CODE)
     if (block.type === 'image') {
       const image = await imageContent(block, options)
       if (image.type === 'image') {
@@ -596,7 +645,7 @@ export async function buildToolResultContent(
     } else if (block.type === 'text') {
       content.push({ type: 'text', text: block.text })
     } else {
-      throw agyLlmError(`工具结果包含尚不支持的内容类型：${block.type}`, 'AGY_UNSUPPORTED_CONTENT')
+      throw agyLlmError(`工具结果包含尚不支持的内容类型：${block.type}`, AGY_UNSUPPORTED_CONTENT_CODE)
     }
   }
   return content
@@ -620,7 +669,7 @@ export async function buildMidTurnHostContent(
   }]
   for (const message of messages) {
     for (const block of message.content) {
-      if (options.signal?.aborted) throw agyLlmError('图像读取已取消', 'AGY_ABORTED')
+      if (options.signal?.aborted) throw agyLlmError('图像读取已取消', AGY_ABORTED_CODE)
       if (block.type === 'image') {
         const image = await imageContent(block, options)
         if (image.type === 'image') {
@@ -629,7 +678,7 @@ export async function buildMidTurnHostContent(
           content.push({ type: 'text', text: image.text })
         }
       } else if (block.type === 'file') {
-        throw agyLlmError('文件引用必须先由 DSH 投影为可读文本', 'AGY_UNSUPPORTED_CONTENT')
+        throw agyLlmError('文件引用必须先由 DSH 投影为可读文本', AGY_UNSUPPORTED_CONTENT_CODE)
       }
     }
   }

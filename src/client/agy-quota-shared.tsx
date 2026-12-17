@@ -31,6 +31,22 @@ export function bucketPercentage(bucket: QuotaBucket): number | undefined {
   return undefined
 }
 
+export function bucketAmount(bucket: QuotaBucket): number | undefined {
+  if (typeof bucket.remainingAmount === 'number' && Number.isFinite(bucket.remainingAmount) && bucket.remainingAmount >= 0) {
+    return bucket.remainingAmount
+  }
+  return undefined
+}
+
+export function formatBucketValue(bucket: QuotaBucket, t: TranslateFn = DEFAULT_T): string {
+  if (bucket.disabled) return t('agy.quota.disabled')
+  const pct = bucketPercentage(bucket)
+  if (pct !== undefined) return `${Math.round(pct)}%`
+  const amount = bucketAmount(bucket)
+  if (amount !== undefined) return t('agy.quota.remainingCount', { n: amount })
+  return t('agy.quota.unknown')
+}
+
 export function windowLabel(bucket: QuotaBucket, t: TranslateFn = DEFAULT_T): string {
   const win = bucket.window?.toLowerCase()
   if (win === '5h' || /five\s*hour|5\s*h/i.test(bucket.name)) return t('agy.quota.window5h')
@@ -114,11 +130,7 @@ export function AgyQuotaDetails({
               <div style={{ display: 'grid', gap: '6px' }}>
                 {group.buckets.map((bucket, idx) => {
                   const pct = bucketPercentage(bucket)
-                  const value = bucket.disabled
-                    ? t('agy.quota.disabled')
-                    : pct === undefined
-                      ? t('agy.quota.unknown')
-                      : `${Math.round(pct)}%`
+                  const value = formatBucketValue(bucket, t)
                   return (
                     <div key={`${group.key}-${idx}`} style={{ display: 'grid', gap: '3px' }}>
                       <KeyValueRow label={windowLabel(bucket, t)} value={value} />

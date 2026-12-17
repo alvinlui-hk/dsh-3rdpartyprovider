@@ -77,7 +77,14 @@ const TIER_LABELS: Record<string, string> = {
   max: 'Max',
 }
 
-const DEFAULT_GEMINI_CONTEXT_WINDOW = 1_048_576
+/**
+ * `agy acp` 内部对标称 1M 的 Gemini 固定在 `512,000` 触发静默 `CORTEX_STEP_TYPE_CHECKPOINT` 重置。
+ * 对外上报给 DSH 的 `contextWindow` 统一按该真实红线封顶（不影响 Claude 200K / 128K 等更小窗口，
+ * 同时 `catalog.json` 仍保留上游原始观测值）。
+ */
+export const AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW = 512_000
+
+const DEFAULT_GEMINI_CONTEXT_WINDOW = AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW
 const DEFAULT_CLAUDE_CONTEXT_WINDOW = 200_000
 const DEFAULT_FALLBACK_CONTEXT_WINDOW = 128_000
 
@@ -486,9 +493,10 @@ export class CatalogStore {
     }
     const known = this.#acpModels.get(modelId) ?? this.#cliModels.get(modelId)
     const modalities = this.#inputModalities()
-    const contextWindow = this.#contextWindows.get(modelId)
+    const rawContextWindow = this.#contextWindows.get(modelId)
       ?? known?.contextWindow
       ?? defaultContextWindowFor(modelId)
+    const contextWindow = Math.min(AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW, rawContextWindow)
     const reasoning = this.#buildReasoningInfo(modelId)
     return {
       provider,

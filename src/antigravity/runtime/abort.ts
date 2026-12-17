@@ -4,7 +4,8 @@
  */
 import { LlmError } from '@deepseek-ai/dsh-llm'
 
-export const AGY_ABORTED_CODE = 'AGY_ABORTED'
+export const AGY_ABORTED_CODE = 'ABORTED'
+export const AGY_UNSUPPORTED_CONTENT_CODE = 'UNSUPPORTED_CONTENT'
 
 export function agyLlmError(message: string, code: string, options?: ErrorOptions): LlmError {
   if (typeof LlmError.fromFailure === 'function') {

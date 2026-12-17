@@ -38,7 +38,7 @@ import type { TurnUsageAccountingOptions } from './usage-accounting.js'
 
 export const AGY_TURN_ERROR = {
   NATIVE_ACTIVITY_REFUSED: 'AGY_NATIVE_ACTIVITY_REFUSED',
-  ABORTED: 'AGY_ABORTED',
+  ABORTED: 'ABORTED',
   REFUSED: 'AGY_AGENT_REFUSED',
   NO_PENDING_TOOL_CALL: 'AGY_NO_PENDING_TOOL_CALL',
   EMPTY_RESPONSE: 'AGY_EMPTY_RESPONSE',
@@ -133,8 +133,10 @@ export class PromptTurn {
   get promptSettled(): boolean { return this.#promptSettled }
   get promptResponded(): boolean { return this.#promptResponded }
   get promptStarted(): boolean { return this.#promptStarted }
+  get roundEnded(): boolean { return this.#roundEnded }
   get terminated(): boolean { return this.#terminated }
   get parkedCalls(): readonly BridgeParkedCall[] { return this.#parked }
+  get hasDeferredEvents(): boolean { return this.#deferred.length > 0 }
   get awaitingToolResults(): boolean {
     return !this.#terminated && this.#roundEnded && this.#parked.some((call) => this.#bridge.hasPending(call.callId))
   }
@@ -228,6 +230,7 @@ export class PromptTurn {
 
   resume(signal?: AbortSignal): void {
     if (this.#terminated) return
+    this.#parked.length = 0
     this.#roundEnded = false
     this.#producerDone = false
     this.#nextIndex = 0
@@ -452,7 +455,7 @@ export class PromptTurn {
     this.dispose()
     this.#deferred = []
     this.#terminated = true
-    if (!this.#promptSettled) void this.#link.cancel(this.sessionId).catch(() => undefined)
+    if (this.#promptStarted && !this.#promptSettled) void this.#link.cancel(this.sessionId).catch(() => undefined)
     this.#callbacks.onTerminate(failure.message, {
       ...(clean ? { clean: true } : {}),
       ...(this.#aborted ? { aborted: true } : {}),
@@ -520,7 +523,7 @@ export class PromptTurn {
 
   #appendText(blockType: 'text' | 'reasoning', messageId: string | undefined, content: unknown): void {
     if (content && typeof content === 'object' && 'type' in content && content.type !== 'text') {
-      this.#fail({ code: 'AGY_UNSUPPORTED_CONTENT', message: 'ACP 返回了当前 DSH 输出通道尚不能保存的非文本内容' })
+      this.#fail({ code: 'UNSUPPORTED_CONTENT', message: 'ACP 返回了当前 DSH 输出通道尚不能保存的非文本内容' })
       return
     }
     const text = renderContentText(content)

@@ -2,6 +2,32 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.5.2 — 2026-12-17
+
+Curated upstream Antigravity (ACP) security, session-continuity, and long-tool resilience fixes (`AlaIchhe/dsh-antigravity-acp` `v1.3.15`–`v2.2.2`), ported selectively while preserving all local 3rdPartyProvider architectural invariants.
+
+### Security
+
+- **CLI `settings.json` permission isolation (`--cli_dir_name dsh-bridge`)**: `AcpRuntimeManager` writes a managed isolated `settings.json` under `<appDataDir>/dsh-bridge/` with `permissions` and `toolPermission` stripped (failing closed if the isolated directory cannot be written) so user-level `agy 1.5.30+` permission rules cannot bypass DSH's ACP approval gate.
+- **Secret redaction hardening**: `redactSensitiveText()` now scrubs `Authorization: Basic ...` headers and JSON-escaped `\u0026` OAuth query secrets, and always redacts **before** length truncation so boundary-straddling tokens cannot leak partially.
+
+### Fixed & Improved
+
+- **Zero-replay warm reuse & cold resume across DSH Stage-1 pruning, `image/offload`, and transient notice/snapshot retirement**:
+  - `historyMessageMatches()`, `messageSkeletonFingerprint()`, and `coreSkeletonPrefixHash()` recognize DSH's middle-pruned `ToolResultMessage` markers and `ImageBlock.offloaded` transitions without invalidating warm ACP sessions or cross-process `session/resume`.
+  - `isRetirableInjectedMessage()` treats DSH transient `role === 'user'` `form: 'notice' | 'snapshot'` injections (`time-context`, `runtime-context`, `model-selection`, `subagent-settled`, etc.) alongside `developer` messages as retirable outside the core backbone, eliminating cascading cold replays in long sessions.
+- **512K effective `contextWindow` cap (`AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW`)**: `CatalogStore.resolveModel()` caps advertised Antigravity model context windows at `512,000` tokens (keeping DSH auto-compaction well below upstream hard request limits) while preserving raw observed values in `catalog.json`.
+- **Dynamic per-session `cwd` resolution**: `AntigravityHostController` and `AntigravityAcpAdapter` dynamically resolve each DSH session's live workspace root via `ctx.get('workingDirectory')` / `ctx.get('sessions')` (`get()`-only soft lookup) and cleanly `reset-fresh` when a session changes workspace directory.
+- **180s MCP timeout & approval-wait recovery + shared-link isolation**:
+  - Disables Node's default 300s `http.requestTimeout` (`requestTimeout = 0`) on `McpToolBridge`, tracks premature `tools/call` HTTP socket disconnects via `AsyncLocalStorage`, and recovers cleanly via `reset-fresh` when matching late tool results arrive after a premature `session/prompt` settlement or 180s MCP timeout (`hasMatchingLateToolResults`), while still rejecting orphaned/mismatched tool results with `AGY_SESSION_UNRECOVERABLE`.
+  - Preserves shared `AgentLink` processes when a sibling session has live idle state (`hasOtherLiveSessionsOnLink`), resets cleanly on symmetric `usesTools → !needsTools` transitions, and unbinds one-shot caller `AbortSignal` listeners once shared ACP startup settles.
+- **`resetPending: true` self-healing & 48-bit `McpToolBridge` `callId` prefix**:
+  - Marks `sessions.json` entries `resetPending: true` (instead of deleting or leaving stale `sentCount`) across `-32002` (`session/resume` not found) and transient `openNewSession` failures so subsequent retries or restarts self-heal automatically.
+  - Prefixes `McpToolBridge` tool-call IDs with a 48-bit random `#instanceId` (`dsh-tools-<12hex>-<seq>`, ≤40 chars) to prevent cross-restart `callId` collisions on resumed ACP sessions.
+- **DSH 0.3.0 failure codes, tool-name dot routing, permission error code & count-based quotas**:
+  - Aligns `AGY_ABORTED_CODE` (`'ABORTED'`) and `AGY_UNSUPPORTED_CONTENT_CODE` (`'UNSUPPORTED_CONTENT'`) with DSH 0.3.0 built-in failure codes while keeping `agyLlmError()`.
+  - Routes MCP tools containing `.` in their name through `dsh_call_tool`, maps unexpected `requestPermission` throws to JSON-RPC `-32603`, and supports count-based `remaining_amount` (`remainingAmount`) Antigravity quota buckets in Settings and the composer quota pill.
+
 ## 2.5.1 — 2026-12-17
 
 Post-2.5.0 deep audit & DSH `0.3.0-rc.2` / `0.3.0-rc.3` stabilization release: coding-plan model catalog updates, relay probing & sync hardening, Antigravity (ACP) lifecycle/schema/image-attachment alignment, and React 19 Client UI polish.

@@ -23,41 +23,57 @@ const SENSITIVE_QUERY_KEYS = new Set([
   'access_token',
   'api_key',
   'apikey',
+  'authorization',
   'client_secret',
   'code',
   'code_challenge',
   'code_verifier',
+  'cookie',
+  'csrf_token',
   'id_token',
   'password',
+  'proxy-authorization',
+  'proxy_authorization',
   'refresh_token',
   'secret',
+  'set-cookie',
+  'set_cookie',
   'state',
   'token',
+  'x-agy-otel-token',
+  'x_agy_otel_token',
 ])
+
+const ESCAPED_KEYS = [...SENSITIVE_QUERY_KEYS]
+  .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('|')
 
 /** URL 里的 userinfo：`scheme://user:pass@host` → `scheme://***@host`。 */
 const URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi
 
-/** 单个 query 参数：`name=value`，name 需命中敏感键表（值可含 URL 编码字符）。 */
+/** 单个 query 参数（支持 `&`、`;` 与 Go JSON 转义的 `\u0026`）：`name=value`，name 需命中敏感键表。 */
 const SENSITIVE_QUERY_PARAM = new RegExp(
-  `([?&;](?:${[...SENSITIVE_QUERY_KEYS].join('|')})=)([^&#\\s"']*)`,
+  `((?:[?&;]|\\\\u0026)(?:${ESCAPED_KEYS})=)((?:(?!\\\\u0026)[^&#\\s"'])*)`,
   'gi',
 )
 
 /** 不在 URL 里的裸键值对，例如日志里的 `code_challenge: XXX` 或 `state=YYY` 片段。 */
 const BARE_SENSITIVE_PAIR = new RegExp(
-  `\\b(${[...SENSITIVE_QUERY_KEYS].join('|')})(\\s*[:=]\\s*)("[^"]*"|'[^']*'|[^\\s,;&)"']+)`,
+  `(?:^|(?<=[\\s,;&({"']))(${ESCAPED_KEYS})(\\s*[:=]\\s*)("[^"]*"|'[^']*'|[^\\s,;&)"']+)`,
   'gi',
 )
 
 /** JSON/Python 字典形式的敏感字段；保留键与引号，兼容转义字符。 */
 const QUOTED_SENSITIVE_PAIR = new RegExp(
-  `(["'](?:${[...SENSITIVE_QUERY_KEYS].join('|')})["']\\s*:\\s*)("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,}\\]]+)`,
+  `(["'](?:${ESCAPED_KEYS})["']\\s*:\\s*)("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,}\\]]+)`,
   'gi',
 )
 
 /** `Authorization: Bearer <token>` / `Bearer <token>` 形态的凭据值。 */
 const BEARER_TOKEN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
+
+/** `Authorization: Basic <base64>` / `Proxy-Authorization: Basic <base64>` 形态的凭据值。 */
+const BASIC_TOKEN = /\b(Basic\s+)[A-Za-z0-9+/=]{8,}/gi
 
 /** 结构化供应商与 Google OAuth 裸令牌前缀（`sk-...`、`sk_...`、`xai-...`、`ya29....`、`1//...`）。 */
 const PREFIXED_API_TOKEN = /\b(sk[-_]|xai-|ya29\.|1\/\/)[A-Za-z0-9._~+/=-]{8,}/g
@@ -72,7 +88,11 @@ export function redactSensitiveText(text: string | undefined | null): string {
     .replace(URL_USERINFO, `$1${MASK}@`)
     .replace(QUOTED_SENSITIVE_PAIR, `$1"${MASK}"`)
     .replace(SENSITIVE_QUERY_PARAM, `$1${MASK}`)
-    .replace(BARE_SENSITIVE_PAIR, `$1$2${MASK}`)
+    .replace(BARE_SENSITIVE_PAIR, (full, key: string, sep: string, val: string) => {
+      if (/^(?:Bearer|Basic)$/i.test(val.trim())) return full
+      return `${key}${sep}${MASK}`
+    })
     .replace(BEARER_TOKEN, `$1${MASK}`)
+    .replace(BASIC_TOKEN, `$1${MASK}`)
     .replace(PREFIXED_API_TOKEN, `$1${MASK}`)
 }

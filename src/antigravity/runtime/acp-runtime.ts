@@ -34,6 +34,7 @@ import {
 } from './binary.js'
 import type { RuntimeDirectory } from './binary.js'
 import { describeLowIntegrity, isLowIntegrityTarget } from './integrity.js'
+import { ensureIsolatedCliSettings, readCliDirOverrides } from './isolated-cli-settings.js'
 import { ProxyConfigError, resolveProxy } from './proxy.js'
 import { redactSensitiveText } from './redact.js'
 import type { AntigravityHostConfig } from '../settings.js'
@@ -43,12 +44,15 @@ export { AGY_CLIENT_CAPABILITIES }
 
 export interface AcpRuntimeLog {
   info(message: string): void
+  warn?(message: string, error?: unknown): void
 }
 
 export interface AcpRuntimeManagerOptions {
   subprocess: SubprocessRuntime
   readConfig: () => AntigravityHostConfig
   resolveAccount: () => ResolvedAccount
+  /** 仅纯内存测试显式关闭 CLI 设置隔离（`--cli_dir_name`）时设为 true。 */
+  disableIsolatedCliSettings?: boolean
   /** 判断指定链路是否仍有在途对话；切换账号时用于保护旧链路优雅排空。 */
   isLinkBusy?: (link: AgentLink) => boolean
   /** 启动受管 ACP 进程前准备本地 loopback OTel `/v1/traces` 接收端点（失败时降级省略，不阻塞启动）。 */
@@ -331,7 +335,40 @@ export class AcpRuntimeManager {
       const otel = await this.#options.resolveOtelConfig?.().catch(() => undefined)
       launchSignal.throwIfAborted()
       directory = await createRuntimeDirectory()
-      const extraArgs = [...resolveAgentArgs(config.extraArgs), ...isolationArgsForAccount(account.dir)]
+
+      // 隔离 CLI 设置目录（`--cli_dir_name dsh-bridge`）：屏蔽 `agy 1.5.30+` 用户 settings.json
+      // 中的 `permissions` / `toolPermission` 权限旁路；写入失败即 fail-closed 阻断启动。
+      const isolationArgs = isolationArgsForAccount(account.dir)
+      let isolatedCliDir: { readonly dirName: string } | undefined
+      if (!this.#options.disableIsolatedCliSettings) {
+        try {
+          const overrides = readCliDirOverrides([...(config.extraArgs ?? []), ...isolationArgs])
+          const isolated = await ensureIsolatedCliSettings({
+            accountHome: account.home,
+            ...(overrides.geminiDir ? { geminiDir: overrides.geminiDir } : {}),
+            ...(overrides.appDataDir ? { appDataDir: overrides.appDataDir } : {}),
+            ...(overrides.cliDirName ? { cliDirName: overrides.cliDirName } : {}),
+          })
+          isolatedCliDir = { dirName: isolated.cliDirName }
+          if (isolated.strippedKeys.length > 0) {
+            this.#options.log?.info(
+              `antigravity-acp: 已隔离 CLI 设置并剔除权限字段 ${isolated.strippedKeys.join('/')}（账号=${account.id}）`,
+            )
+          }
+        } catch (error) {
+          const detail = redactSensitiveText(error instanceof Error ? error.message : String(error))
+          throw agyLlmError(
+            `隔离 CLI 设置失败（无法写入插件托管设置目录，已阻断启动以避免用户 permissions 规则绕过桥工具权限闸门）：${detail}`,
+            AGY_LINK_ERROR.LAUNCH_FAILED,
+          )
+        }
+      }
+      launchSignal.throwIfAborted()
+
+      const extraArgs = [
+        ...resolveAgentArgs(config.extraArgs, isolatedCliDir ? { isolatedCliDir } : undefined),
+        ...isolationArgs,
+      ]
       handle = launchAcpAgent(this.#options.subprocess, {
         executable: binary.executablePath,
         extraArgs,
@@ -339,8 +376,17 @@ export class AcpRuntimeManager {
         proxy,
         ...(otel ? { otel } : {}),
         ...(account.dir ? { homeDir: account.dir, forceFileTokenStorage: true } : {}),
-        signal: launchSignal,
       })
+      const onLaunchAbort = (): void => {
+        handle?.terminate()
+        void link?.close().catch(() => undefined)
+      }
+      launchSignal.addEventListener('abort', onLaunchAbort, { once: true })
+      if (launchSignal.aborted) {
+        launchSignal.removeEventListener('abort', onLaunchAbort)
+        onLaunchAbort()
+        throw agyLlmError('等待共享 Antigravity ACP 进程启动时被取消', 'ABORTED')
+      }
 
       link = new AgentLink({
         stream: agentStreamFromSubprocess(handle),
@@ -351,8 +397,15 @@ export class AcpRuntimeManager {
       })
       link.start()
 
-      await link.initialize({ clientCapabilities: AGY_CLIENT_CAPABILITIES })
+      try {
+        await link.initialize({ clientCapabilities: AGY_CLIENT_CAPABILITIES })
+      } finally {
+        launchSignal.removeEventListener('abort', onLaunchAbort)
+      }
 
+      if (launchSignal.aborted) {
+        throw agyLlmError('等待共享 Antigravity ACP 进程启动时被取消', 'ABORTED')
+      }
       if (this.#disposed) throw agyLlmError('Antigravity ACP 插件已卸载', AGY_LINK_ERROR.LINK_CLOSED)
 
       this.#options.log?.info(`antigravity-acp: 共享 ACP 进程就绪（账号=${account.id}，来源=${binary.source}）`)
@@ -373,9 +426,12 @@ export class AcpRuntimeManager {
         }
       }
       if (error instanceof LlmError) throw error
+      if (launchSignal.aborted) {
+        throw agyLlmError('等待共享 Antigravity ACP 进程启动时被取消', 'ABORTED')
+      }
       const stderr = handle?.collected.stderr?.readFrom(0).text ?? ''
       const detail = redactSensitiveText(error instanceof Error ? error.message : String(error))
-      const tail = stderr.trim() ? `（stderr: ${redactSensitiveText(stderr.trim().slice(-240))}）` : ''
+      const tail = stderr.trim() ? `（stderr: ${redactSensitiveText(stderr.trim()).slice(-240)}）` : ''
       throw agyLlmError(`启动 Antigravity ACP 失败：${detail}${tail}`, AGY_LINK_ERROR.LAUNCH_FAILED)
     }
   }

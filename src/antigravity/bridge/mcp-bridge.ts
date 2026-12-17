@@ -7,6 +7,7 @@
  * - 彻底移除全局单一 `#activeOwner` 瓶颈：同一共享 ACP 进程上的多个并发对话
  *   可同时运行回合、同时 park 工具调用、独立回喂与独立取消，互不干扰。
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
@@ -159,8 +160,10 @@ export class McpToolBridge {
   readonly #onError: ((context: string, error: unknown) => void) | undefined
   readonly #scopes = new Map<string, BridgeScope>()
   readonly #callOwners = new Map<string, string>()
+  readonly #instanceId = randomBytes(6).toString('hex')
   readonly #otelToken = randomBytes(32).toString('hex')
   readonly #otelListeners = new Set<(sample: OtelUsageSample) => void>()
+  readonly #requestDisconnect = new AsyncLocalStorage<AbortSignal>()
   #http: Server | undefined
   #starting: Promise<void> | undefined
   #bound = false
@@ -357,6 +360,7 @@ export class McpToolBridge {
           if (!res.writableEnded) res.end()
         })
       })
+      http.requestTimeout = 0
       http.on('error', () => undefined)
       try {
         await new Promise<void>((resolve, reject) => {
@@ -528,8 +532,17 @@ export class McpToolBridge {
     } else {
       channel = await this.#createHttpChannel(scope)
     }
+    const reqDisconnect = new AbortController()
+    const onPrematureClose = (): void => {
+      if (!res.writableFinished) reqDisconnect.abort()
+    }
+    res.once('close', onPrematureClose)
+    res.once('finish', () => {
+      res.off('close', onPrematureClose)
+    })
+    req.once('aborted', onPrematureClose)
     try {
-      await channel.transport.handleRequest(req, res)
+      await this.#requestDisconnect.run(reqDisconnect.signal, () => channel.transport.handleRequest(req, res))
     } catch (error) {
       this.#onError?.('MCP transport 处理失败', error)
       if (!res.headersSent) {
@@ -698,6 +711,7 @@ export class McpToolBridge {
         extra?.sendNotification
           ? (notification) => extra.sendNotification(notification)
           : undefined,
+        extra?.signal,
       ),
     )
     return server
@@ -814,6 +828,7 @@ export class McpToolBridge {
     args: Record<string, unknown> | undefined,
     generation: number,
     sendNotification?: ToolListNotifier,
+    rpcSignal?: AbortSignal,
   ): Promise<CallToolResult> {
     if (this.#closed || !scope.valid || generation !== scope.generation) {
       return Promise.resolve({
@@ -860,13 +875,40 @@ export class McpToolBridge {
         isError: true,
       })
     }
-    const callId = `${BRIDGE_MCP_SERVER_NAME}-${++this.#callSeq}`
+    const callId = `${BRIDGE_MCP_SERVER_NAME}-${this.#instanceId}-${++this.#callSeq}`
     const call: BridgeParkedCall = { callId, name: resolvedName, arguments: JSON.stringify(resolvedArgs) }
+    const httpSignal = this.#requestDisconnect.getStore()
     return new Promise<CallToolResult>((resolve) => {
+      let settled = false
+      const settle = (value: CallToolResult): void => {
+        if (settled) return
+        settled = true
+        httpSignal?.removeEventListener('abort', onDisconnect)
+        rpcSignal?.removeEventListener('abort', onDisconnect)
+        resolve(value)
+      }
+      const onDisconnect = (): void => {
+        if (scope.pending.get(callId)?.settle === settle) {
+          scope.pending.delete(callId)
+        }
+        if (this.#callOwners.get(callId) === scope.owner) {
+          this.#callOwners.delete(callId)
+        }
+        settle({
+          content: [{ type: 'text', text: `${AGY_BRIDGE_ERROR.CLOSED}: MCP tools/call HTTP 通道已提前断开` }],
+          isError: true,
+        })
+      }
+      if (httpSignal?.aborted || rpcSignal?.aborted) {
+        onDisconnect()
+        return
+      }
+      httpSignal?.addEventListener('abort', onDisconnect, { once: true })
+      rpcSignal?.addEventListener('abort', onDisconnect, { once: true })
       scope.pending.set(callId, {
         owner: scope.owner,
         call,
-        settle: resolve,
+        settle,
         ...(sendNotification ? { sendNotification } : {}),
       })
       this.#callOwners.set(callId, scope.owner)

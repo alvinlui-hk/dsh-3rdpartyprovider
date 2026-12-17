@@ -36,14 +36,27 @@ function hasFlag(args: readonly string[], names: readonly string[]): boolean {
   return args.some((arg) => names.some((name) => arg === name || arg.startsWith(`${name}=`)))
 }
 
+export interface ResolveAgentArgsOptions {
+  /**
+   * 可选：把 `agy acp` 的 CLI 设置目录重定向到插件托管的隔离子目录
+   * （屏蔽用户 `settings.json` 的 `permissions` / `toolPermission` 权限旁路）。
+   * 需配合 `ensureIsolatedCliSettings` 先落盘隔离副本；未提供时不下发该 flag。
+   */
+  isolatedCliDir?: {
+    readonly dirName: string
+  }
+}
+
 /**
  * 构造 `agy acp` 启动参数：
  * - 若 `extraArgs` 首位已是 `acp` 则不重复拼接；
  * - 默认追加 `--disable-telemetry` 与 `--include-default-customizations=false`
  *   （关闭后台遥测与 Antigravity 内置 skill/定制注入，释放 customization 预算并避免提示词冲突）；
+ * - 当提供 `options.isolatedCliDir` 且用户未显式传入 `--cli_dir_name` 时，附加
+ *   `--cli_dir_name <dirName>` 以隔离 CLI 设置（`agy 1.5.25+`）；
  * - 若用户在 `extraArgs` 中已显式指定同名 flag，则尊重用户配置不覆盖。
  */
-export function resolveAgentArgs(extraArgs?: readonly string[]): string[] {
+export function resolveAgentArgs(extraArgs?: readonly string[], options?: ResolveAgentArgsOptions): string[] {
   const extra = extraArgs ?? []
   const base = extra[0] === 'acp' ? [...extra] : ['acp', ...extra]
   const out = [...base]
@@ -52,6 +65,9 @@ export function resolveAgentArgs(extraArgs?: readonly string[]): string[] {
   }
   if (!hasFlag(base, ['--include-default-customizations'])) {
     out.push(DEFAULT_ACP_FLAGS[1])
+  }
+  if (options?.isolatedCliDir && !hasFlag(base, ['--cli_dir_name', '--cli-dir-name'])) {
+    out.push('--cli_dir_name', options.isolatedCliDir.dirName)
   }
   return out
 }

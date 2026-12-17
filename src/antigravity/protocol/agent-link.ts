@@ -365,7 +365,7 @@ export class AgentLink {
         await this.#write({
           jsonrpc: '2.0',
           id: request.id,
-          error: { code: -32000, message: cause instanceof Error ? cause.message : String(cause) },
+          error: { code: -32603, message: cause instanceof Error ? cause.message : String(cause) },
         }).catch(() => undefined)
       }
       return

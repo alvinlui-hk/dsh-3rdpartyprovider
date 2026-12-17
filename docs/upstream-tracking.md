@@ -23,6 +23,7 @@ Update this file whenever an upstream change is merged **or** explicitly reviewe
 |---|---|---|---|
 | 2.2.1 | Grok `5bef5a8` (in `33a5cc2..97b8b86`) | Refresh exchange moved inside the credential lock; effort preservation (extended with a list-payload fallback); forward-compatible output-cap / `input_modalities` parsing | Upstream `logic.js` module split, `withLastGood` stale-usage hint, usage TTL 60s→5min, client feature badges / default-model label |
 | 2.2.1 | Antigravity `c439650` (v1.3.14) | `catalog-store.ts` cold-start CLI union (`#hasDiskCache`, `#initialCliUnionDone`, `shrinkDetected`) | Offloaded-media allow-list (#13), managed minimal CustomAgent, `adapter.ts` −749 split into `session-lifecycle.ts` / `turn-registry.ts`, and the related `permission.ts` / `turn-runner.ts` / `transcript.ts` / `binary.ts` / `acp-runtime.ts` changes |
+| 2.5.2 | Antigravity `a0fef23..e9b4eb4` (v1.3.15–v2.2.2, 8 curated fixes) | (1) CLI `settings.json` permission isolation via `--cli_dir_name dsh-bridge` (`runtime/isolated-cli-settings.ts`, `binary.ts`, `acp-runtime.ts`, fail-closed); (2) DSH Stage-1 tool-result middle-pruning & `image/offload` skeleton matching (`historyMessageMatches`, `coreSkeletonHash`) + transient `user` `notice`/`snapshot` retirement (#26); (3) 512K `AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW` cap in `CatalogStore.resolveModel` (#22); (4) Dynamic per-session `cwd` via `get()`-only `workingDirectory`/`sessions` lookup (#29); (5) 180s MCP timeout recovery (`http.requestTimeout = 0`, `hasMatchingLateToolResults` #19/#20, mid-turn HTTP disconnect cleanup #28), shared-link sibling session isolation (`hasOtherLiveSessionsOnLink`), symmetric `usesTools → !needsTools` `reset-fresh`, and launch `AbortSignal` unbinding; (6) `resetPending: true` self-healing across `-32002` & `reset-fresh` rebuild failures (#23) + 48-bit random `McpToolBridge` `#instanceId` `callId` prefix (#17); (7) DSH 0.3.0 built-in `'ABORTED'` / `'UNSUPPORTED_CONTENT'` failure codes via `agyLlmError()`; (8) `redact.ts` (`Basic` auth, `\u0026` query secrets, redact-before-slice), `.` rejection in `MCP_DIRECT_TOOL_NAME_RE`, `-32603` permission handler error code, and count-based `remaining_amount` (`remainingAmount`) quota buckets | Managed `CustomAgent` + offloaded-media `fs` allow-list (#13) + `enableNativeImageGeneration` Nano Banana (#25); compaction `session/fork` (`evaluateCompactionForkSource` #16 / v2.0.2); `v2.1.0` full-repo module split (`round-orchestrator.ts`, `session-lifecycle.ts`, `turn-registry.ts`) and `watchEvents` streaming RPC |
 
 ### Own plugin merged in full
 
@@ -92,64 +93,22 @@ delimiter). **No porting omissions.** Re-run this audit after any merge.
 Note: `session/permission.ts` is code-identical to `a0fef23`, which confirms upstream 1.3.13 had
 **no** offloaded-media allow-list. We refuse all ACP `fs`/`terminal` permission requests.
 
-## Pending review
+## Pending review (deferred items as of 2026-12-17)
 
-Recorded 2026-12-09 by the first upstream check. **Not yet merged.**
+Reviewed up to **Antigravity `e9b4eb4` (v2.2.2)** and **Grok `97b8b86` (v1.4.0)** on 2026-12-17.
+Baselines remain pinned at `a0fef23` and `33a5cc2` because the architectural/optional items below
+were intentionally deferred rather than merged in full:
 
-### Antigravity `a0fef23` → `c439650` (v1.3.14)
+| Upstream | Range reviewed | Remaining unmerged items | Status / Rationale |
+|---|---|---|---|
+| Antigravity | `a0fef23..e9b4eb4` (v1.3.14–v2.2.2) | Managed minimal `CustomAgent` (`runtime/custom-agent.ts`), PreToolUse hook `force_ask`, offloaded-media `fs` read-back allow-list (#13), and `enableNativeImageGeneration` Nano Banana `generate_image` (#25) | **Deferred.** Requires adopting managed `CustomAgent` + native `fs` read permissions; we currently keep `disableBuiltInTools: true` and refuse all native `fs`/`terminal` requests. |
+| Antigravity | `a0fef23..e9b4eb4` (v1.3.15–v2.0.2) | Compaction `session/fork` (`evaluateCompactionForkSource` #16, `messageId` truncation, mid-turn compaction fork) | **Deferred.** High complexity; compaction checkpoints currently fall back cleanly to `reset-fresh` cold replay, while Stage-1 tool-result pruning & `notice`/`snapshot` retirement are now handled zero-replay via `historyMessageMatches` + `coreSkeletonHash`. |
+| Antigravity | `a0fef23..e9b4eb4` (v2.1.0–v2.1.3) | Full-repo refactor (`round-orchestrator.ts`, `session-lifecycle.ts`, `turn-registry.ts`, `core/`), `watchEvents` streaming RPC | **Deferred.** Pure structural churn colliding with Local Deviations 1, 2, 3, 5, 6 & 7; DSH `0.3.0` + React 19 + `dsh-provider-ui 1.1.2` + warm-cache per-account CLI union were already completed natively in `2.5.0`–`2.5.1`. |
+| Grok | `33a5cc2..97b8b86` (v1.3.0–v1.4.0) | `logic.js` module split, `withLastGood` stale-usage hint, usage TTL 60s→5min, client feature badges / default-model label | **Declined in 2.2.1** (no new upstream commits since `97b8b86`). Both functional fixes (`modifyRecord` refresh lock & effort preservation) are already covered in `src/core/grok.ts`. |
 
-One commit: "托管最小 CustomAgent 裁剪、PreToolUse force_ask 双重锁死修复 #13、adapter 薄外观拆分与 #15 收尾".
-
-| File | Change | Why it matters |
-|---|---|---|
-| `src/session/permission.ts` | +114/−1 | **Security**: PreToolUse `force_ask` double-lock fix (#13). Highest priority. |
-| `src/session/adapter.ts` | +173/−749 | Thin-facade split; behaviour moved into new modules. |
-| `src/session/session-lifecycle.ts` | new, 504 | Extracted lifecycle. |
-| `src/session/turn-registry.ts` | new, 210 | Extracted turn registry. |
-| `src/runtime/custom-agent.ts` | new, 113 | Managed minimal CustomAgent trimming. |
-| `src/runtime/acp-runtime.ts` | +19/−1 | Launch behaviour. |
-| `src/runtime/binary.ts` | +17/−1 | CLI arg construction. |
-| `src/session/catalog-store.ts` | +11/−1 | Catalog (#15 follow-up). |
-| `src/session/transcript.ts` | +10/−2 | Prompt serialization. |
-| `src/session/turn-runner.ts` | +24/−1 | Turn handling. |
-| `tests/*` | updated | Port alongside; keep our host-platform-aware edits. |
-
-### Grok `33a5cc2` → `97b8b86`
-
-| Commit | Why it matters |
-|---|---|
-| `5bef5a8` "fix: keep reasoning efforts and lock token refresh" | **Directly overlaps `src/core/grok.ts`** — check whether our port already has both behaviours or inherited the bug. |
-| `97b8b86` docs-only | Ignore. |
-
-Upstream also extracted `logic.js` (+248) and `logic.test.js` (+164); useful as a reference for
-porting the fix and its regression cases into our TypeScript tests.
-
-## Analysis of the pending changes (2026-12-09, read from actual diffs)
-
-Priority order. "Collision" refers to the Local deviations list above.
-
-| # | Change | Class | Our status | Recommendation |
-|---|---|---|---|---|
-| 1 | Grok `5bef5a8` — refresh HTTP moved **inside** `modifyRecord` | **Bug (ours)** | `src/core/grok.ts` does the token POST **outside** the lock (fetch at ~L192, `modifyRecord` at ~L229). Two concurrent callers can both spend the rotating refresh token. | **Merge first.** Small, self-contained, no collision. |
-| 2 | Antigravity `catalog-store.ts` cold-start CLI union (`#hasDiskCache`, `#initialCliUnionDone`) | **Bug fix** | We only unioned CLI models when the ACP set was empty or shrink was detected. If a session had already revealed one model **and nothing was cached**, the union never ran. **Correction:** this does *not* explain ROG/Mac showing 1 model — those machines had a warm `catalog.json`, and upstream still skips the union in that case (see limitation below). | **Merge.** ~11 lines, standalone, no collision. |
-| 3 | Grok `logic.js` — `outputTokenLimit()` reads `max_completion_tokens` / `max_output_tokens` / `max_tokens`; `mergeModelRows` keeps previously known efforts; `inputModalities` from payload | **Bug (efforts) + forward-compat (caps)** | **Correction after probing `api.x.ai` on 2026-12-09:** the list, detail and `capabilities` payloads declare **none** of the output-limit fields and no `input_modalities`, so the missing `maxTokens` was never a parsing bug. The real defect was dropping known tiers on a sparse/failed detail call. | **Merge.** Effort preservation is the actual win; cap/modality parsing is forward-compatible only. |
-| 4 | Antigravity offloaded-media read-back (#13): `permission.ts` +114, `turn-runner.ts` +24, `transcript.ts` +10, adapter wiring | **New capability (security-sensitive)** | We refuse all native fs reads, so when agy offloads a tool image to `file://…/media_*` the model cannot read the pixels back. | **Merge with care.** Grants a narrow fs allowance (4 locks: same session, image delivered this turn, tool ∈ {read_file,view_file} + kind read, path regex + no `..` + realpath containment + all candidates canonical-equal). Needs adapter wiring. |
-| 5 | Antigravity managed minimal CustomAgent: new `runtime/custom-agent.ts`, `binary.ts` +17, `acp-runtime.ts` +19, `index.ts` +1 | **New feature** | Not present. Launch args unchanged. | **Optional.** Changes how `agy acp` launches (`--add-dir/--agent`); has graceful fallback. Test on one machine first. |
-| 6 | Antigravity `adapter.ts` −749 split into `session-lifecycle.ts` (504) + `turn-registry.ts` (210) | **Pure refactor** | Our adapter is the 1.3.13 shape. | **Defer** unless #4 needs it. Highest churn, collides with deviations 6 & 7. |
-| 7 | Grok client extras: usage TTL 60s→5min, `withLastGood` stale hint, feature badges, default-model label | **Polish** | Our usage cache is 60s; no stale hint. | **Optional**, low value vs. churn. |
-| 8 | Upstream docs / README / Mermaid | Docs | n/a | Ignore. |
-
-Suggested batching: **2.2.1 = #1 + #2 + #3** (all fixes, low risk, no refactor). Then decide on #4
-and #5 separately; #6 only if #4 forces it.
-
-### Remaining limitation after #2 (not fixed upstream either)
-
-`listAllModels()` still serves a **partial warm disk cache** as-is: `needsColdStartUnion` requires
-`!hasDiskCache`, so a `catalog.json` holding one model is never unioned with the official CLI list
-until an explicit `refreshCliModels(true)` or a detected shrink. This is the most likely reason a
-machine shows fewer Antigravity models than the account actually has. Covered by a documenting test
-in `tests/upstream-221-fixes.test.ts`. Possible future improvement (ours, not upstream): union once
-per process even with a warm cache, or expose a "refresh catalog" action in the Antigravity tab.
+> **Note on the earlier warm-cache CLI union limitation (2026-12-09):** Solved by our own `2.5.1`
+> per-account warm-cache CLI union (`CatalogStore` unions warm `catalog.json` entries with live
+> `agy models` output once per account/process and resets on account switch).
 
 ## How the periodic check works
 

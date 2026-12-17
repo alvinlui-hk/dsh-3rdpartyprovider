@@ -334,7 +334,7 @@ describe('v2.2.0 Google Antigravity (ACP) host & RPC integration', () => {
       const carbonRow = settingsModels.models.find((m) => m.id === 'gemini-4-carbon')
       expect(hydrogenRow?.efforts).toEqual(['low', 'medium', 'high', 'xhigh'])
       expect(carbonRow?.efforts).toEqual(['low', 'medium', 'high'])
-      expect(carbonRow?.contextWindow).toBe(1_048_576)
+      expect(carbonRow?.contextWindow).toBe(512_000)
 
       // 3. QuickTest automatically passes defaultEffort ('high') when effort is omitted
       const testRes = await controller.testModel({

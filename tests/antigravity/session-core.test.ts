@@ -526,7 +526,7 @@ describe('v1.0 session core pure invariants (zero mocks)', () => {
     const cacheDir = mkdtempSync(join(tmpdir(), 'agy-ctx-'))
     dirs.push(cacheDir)
 
-    expect(defaultContextWindowFor('gemini-4-neon')).toBe(1_048_576)
+    expect(defaultContextWindowFor('gemini-4-neon')).toBe(512_000)
     expect(defaultContextWindowFor('claude-sonnet-5-5')).toBe(200_000)
     expect(defaultContextWindowFor('gpt-oss-120b-medium')).toBe(128_000)
 
@@ -534,7 +534,7 @@ describe('v1.0 session core pure invariants (zero mocks)', () => {
     store.observeConfigOptions(configOptionsFor('gemini-4-neon', 'high'), { authoritative: true })
 
     // 未跑过真实回合前，resolveModel 仍提供家族保守兜底，避免已有会话切模型被 DSH 压缩检查阻断
-    expect((await store.resolveModel('antigravity-acp', 'gemini-4-neon')).context?.contextWindow).toBe(1_048_576)
+    expect((await store.resolveModel('antigravity-acp', 'gemini-4-neon')).context?.contextWindow).toBe(512_000)
     expect((await store.resolveModel('antigravity-acp', 'claude-sonnet-5-5')).context?.contextWindow).toBe(200_000)
     expect((await store.resolveModel('antigravity-acp', 'gpt-oss-120b-medium')).context?.contextWindow).toBe(128_000)
 
@@ -545,12 +545,16 @@ describe('v1.0 session core pure invariants (zero mocks)', () => {
     }
     expect(savedBefore.models.find((m) => m.id === 'claude-sonnet-5-5')?.contextWindow).toBeUndefined()
 
-    // 一旦收到上游实测 usage_update.size，立刻覆盖兜底并持久化
+    // 一旦收到上游实测 usage_update.size，原始值原样持久化到 catalog.json，对外上报封顶于 AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW (512_000)
     store.noteContextWindow('claude-sonnet-5-5', 1_000_000)
-    expect((await store.resolveModel('antigravity-acp', 'claude-sonnet-5-5')).context?.contextWindow).toBe(1_000_000)
+    expect((await store.resolveModel('antigravity-acp', 'claude-sonnet-5-5')).context?.contextWindow).toBe(512_000)
     await store.flush()
+    const savedAfter = JSON.parse(readFileSync(join(cacheDir, 'catalog.json'), 'utf8')) as {
+      models: Array<{ id: string; contextWindow?: number }>
+    }
+    expect(savedAfter.models.find((m) => m.id === 'claude-sonnet-5-5')?.contextWindow).toBe(1_000_000)
     const reloaded = new CatalogStore({ cacheDir })
-    expect((await reloaded.resolveModel('antigravity-acp', 'claude-sonnet-5-5')).context?.contextWindow).toBe(1_000_000)
+    expect((await reloaded.resolveModel('antigravity-acp', 'claude-sonnet-5-5')).context?.contextWindow).toBe(512_000)
   })
 
   it('usage accounting, upstream error notice detection, and model-router pure helpers work accurately', () => {
@@ -2819,7 +2823,7 @@ describe('v1.0 session core pure invariants (zero mocks)', () => {
     expect(r3.finishReason?.kind).toBe('stop')
     expect(r3.blocks[0]).toEqual({ type: 'text', text: 'reply:link-4:gemini-4-neon' })
 
-    // 4. 只有远端明确返回 -32002（会话确实不存在）时，才删除 sessions.json 映射
+    // 4. 只有远端明确返回 -32002（会话确实不存在）时，才标记 resetPending: true 供下一轮自愈重建（Issue #23）
     currentLink.closed = true
     currentLink.failResumeWithNotFound = true
     const a3 = createAssistantMessage({ content: r3.blocks, source: { provider: 'antigravity-acp', model: 'gemini-4-neon' } })
@@ -2831,7 +2835,7 @@ describe('v1.0 session core pure invariants (zero mocks)', () => {
       sessionId: sid,
       messages: [u1, a1, u2, a2, u3Ok, a3, u4],
     })).rejects.toThrow(/-32002/)
-    expect(await store.get(`${String(sid)}::chat`)).toBeUndefined()
+    expect((await store.get(`${String(sid)}::chat`))?.resetPending).toBe(true)
 
     // 5. 并发两个对话撞上同一污染链路 link-5（缺 neon），以及活会话 reuse 切模型撞 Unknown model ID：
     //    两者必须共享同一次退位并汇聚到新健康链路，且不中断会话延续

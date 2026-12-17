@@ -327,7 +327,7 @@ describe('Debug Pass 1 Audit Regressions ([F-01]..[F-18])', () => {
     const abortCtrl = new AbortController()
     const pendingResolve = adapter.resolveModel(AGY_PROVIDER_ID, 'gemini-4-neon', abortCtrl.signal)
     abortCtrl.abort(new Error('cancelled lookup'))
-    await expect(pendingResolve).rejects.toMatchObject({ code: 'AGY_ABORTED' })
+    await expect(pendingResolve).rejects.toMatchObject({ code: 'ABORTED' })
     cliGateResolve()
 
     // 2. imageRequestTarget & imageRequestPricing

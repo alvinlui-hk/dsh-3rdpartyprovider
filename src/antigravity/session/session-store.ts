@@ -17,11 +17,13 @@ export interface SessionMapEntry {
   cwd: string
   sentCount: number
   sentHash: string
-  /** 非 developer 对话主干的已发送条数（用于在历史 developer 快照退休后仍原位复用/resume）。 */
+  /** 非可退役注入对话主干的已发送条数（用于在历史快照/瞬态通知退休后仍原位复用/resume）。 */
   coreSentCount?: number
-  /** 非 developer 对话主干的前缀哈希。 */
+  /** 非可退役注入对话主干的前缀哈希。 */
   coreSentHash?: string
-  /** 已发送的 developer 消息短指纹序列（按发送顺序，用于识别纯退休与原地改写/中插）。 */
+  /** 对话主干的耐裁剪骨架前缀哈希（用于跨进程识别工具结果中段裁剪与图片 offload）。 */
+  coreSkeletonHash?: string
+  /** 已发送的可退役注入消息短指纹序列（按发送顺序，用于识别纯退休与原地改写/中插）。 */
   sentDeveloperDigests?: readonly string[]
   outputHash: string
   /** 完整路由指纹（provider / 模型 / 思考档位 / system）。 */
@@ -39,6 +41,19 @@ export interface SessionMapEntry {
   cancelled?: boolean
   /** prompt 已发出但尚未正常收尾（用于崩溃/重启或取消超时后安全 `reset-fresh`，避免复用脏会话也避免误报无映射）。 */
   inFlight?: boolean
+  /** 已判定需要重建（如 reset-fresh / -32002），但新会话尚未推进完成落盘（Issue #23 防跨重启死锁）。 */
+  resetPending?: boolean
+}
+
+export type SessionStatus = 'ready' | 'reset-pending' | 'in-flight'
+
+export function sessionStatusOf(record: {
+  readonly resetPending?: boolean
+  readonly inFlight?: boolean
+}): SessionStatus {
+  if (record.resetPending === true) return 'reset-pending'
+  if (record.inFlight === true) return 'in-flight'
+  return 'ready'
 }
 
 interface SessionMapFile {
@@ -148,6 +163,7 @@ export async function readSessionMap(cacheDir: string): Promise<Record<string, S
         ? row.coreSentCount
         : undefined
       const coreSentHash = isHash(row.coreSentHash) ? row.coreSentHash : undefined
+      const coreSkeletonHash = isHash(row.coreSkeletonHash) ? row.coreSkeletonHash : undefined
       const sentDeveloperDigests = parseDeveloperDigests(row.sentDeveloperDigests)
       const lastContextTokens = typeof row.lastContextTokens === 'number'
         && Number.isSafeInteger(row.lastContextTokens)
@@ -162,6 +178,9 @@ export async function readSessionMap(cacheDir: string): Promise<Record<string, S
         ...(coreSentCount !== undefined && coreSentHash !== undefined
           ? { coreSentCount, coreSentHash }
           : {}),
+        ...(coreSentCount !== undefined && coreSkeletonHash !== undefined
+          ? { coreSkeletonHash }
+          : {}),
         ...(sentDeveloperDigests !== undefined ? { sentDeveloperDigests } : {}),
         outputHash: row.outputHash,
         route: row.route,
@@ -173,6 +192,7 @@ export async function readSessionMap(cacheDir: string): Promise<Record<string, S
         ...(lastContextTokens !== undefined ? { lastContextTokens } : {}),
         ...(row.cancelled === true ? { cancelled: true } : {}),
         ...(row.inFlight === true ? { inFlight: true } : {}),
+        ...(row.resetPending === true ? { resetPending: true } : {}),
       }
     }
     return entries
@@ -201,6 +221,12 @@ export class SessionStore {
 
   async get(key: string): Promise<SessionMapEntry | undefined> {
     await this.#ensureLoaded()
+    const entry = this.#entries[key]
+    return entry ? { ...entry } : undefined
+  }
+
+  peek(key: string): SessionMapEntry | undefined {
+    if (this.#deleted.has(key)) return undefined
     const entry = this.#entries[key]
     return entry ? { ...entry } : undefined
   }

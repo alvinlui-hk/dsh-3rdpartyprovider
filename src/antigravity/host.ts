@@ -502,29 +502,23 @@ export class AntigravityHostController {
       resolveAccount: () => accounts.active(),
       isLinkBusy: (link) => this._adapter?.isLinkBusy(link) ?? false,
       resolveOtelConfig: () => this._adapter?.ensureOtelConfig() ?? Promise.resolve(undefined),
+      disableIsolatedCliSettings: this._cacheDir === undefined,
       log: this._log,
     })
     this._runtime = runtime
 
-    const getService = (name: string): unknown => {
-      const scopeGet = scope.get as ((k: string) => unknown) | undefined
-      if (typeof scopeGet === 'function') {
-        try {
-          const hit = scopeGet.call(scope, name)
-          if (hit !== undefined) return hit
-        } catch {
-          /* ignore uninjected scope service lookup */
-        }
+    const getService = (name: string): unknown =>
+      this.readService(scope, name) ?? this.readService(this._rawCtx, name)
+
+    const isUsableWorkspaceDir = (dir: unknown): dir is string => {
+      if (typeof dir !== 'string') return false
+      const trimmed = dir.trim()
+      if (!trimmed || trimmed === '/') return false
+      try {
+        return existsSync(trimmed)
+      } catch {
+        return false
       }
-      const rootGet = this._rawCtx.get as ((k: string) => unknown) | undefined
-      if (typeof rootGet === 'function') {
-        try {
-          return rootGet.call(this._rawCtx, name)
-        } catch {
-          return undefined
-        }
-      }
-      return undefined
     }
 
     const adapter = new AntigravityAcpAdapter({
@@ -535,6 +529,33 @@ export class AntigravityHostController {
       resolveAccount: () => accounts.active(),
       onTierObserved: (tierName, acc) => {
         if (acc?.id) this._accountTierNames.set(acc.id, tierName)
+      },
+      resolveSessionCwd: (dshSessionId) => {
+        const workingDirectory = getService('workingDirectory') as
+          | {
+              get?(session: unknown): string | undefined
+              defaultDirectory?: string
+            }
+          | undefined
+        if (dshSessionId) {
+          const sessions = getService('sessions') as
+            | { get?(id: string): { header?: { cwd?: string } } | undefined }
+            | undefined
+          const session = sessions?.get?.(dshSessionId)
+          if (session) {
+            try {
+              const fromWd = workingDirectory?.get?.(session)
+              if (isUsableWorkspaceDir(fromWd)) return fromWd.trim()
+            } catch {
+              /* ignore workingDirectory.get failure and fall back to header.cwd */
+            }
+            if (isUsableWorkspaceDir(session.header?.cwd)) return session.header!.cwd!.trim()
+          }
+        }
+        if (isUsableWorkspaceDir(workingDirectory?.defaultDirectory)) {
+          return workingDirectory!.defaultDirectory!.trim()
+        }
+        return undefined
       },
       isSeededSession: (dshSessionId) => {
         const sessions = getService('sessions') as

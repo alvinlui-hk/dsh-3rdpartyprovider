@@ -45,6 +45,7 @@ export interface QuotaBucket {
   window?: string
   remainingFraction?: number
   remainingPct?: number
+  remainingAmount?: number
   resetTime?: string
   disabled: boolean
 }

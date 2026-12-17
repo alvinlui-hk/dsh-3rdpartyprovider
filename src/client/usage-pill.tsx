@@ -25,7 +25,9 @@ import {
 import type { QuotaSnapshot, UsageSnapshot } from '../shared/rpc-contract.js'
 import {
   AgyQuotaDetails,
+  bucketAmount,
   bucketPercentage,
+  formatBucketValue,
   groupedQuotas,
   mergeQuotaUpdate,
   modelDisplayGroup,
@@ -277,6 +279,8 @@ export function ThirdPartyUsagePill({
     const buckets = group?.buckets ?? []
     const usable = buckets.filter((b) => !b.disabled && bucketPercentage(b) !== undefined)
     const worst = usable.length > 0 ? Math.min(...usable.map((b) => bucketPercentage(b)!)) : undefined
+    const usableAmounts = buckets.filter((b) => !b.disabled && bucketPercentage(b) === undefined && bucketAmount(b) !== undefined)
+    const worstAmount = usableAmounts.length > 0 ? Math.min(...usableAmounts.map((b) => bucketAmount(b)!)) : undefined
     const failed = agyData?.status === 'error'
     const familyName =
       group?.name
@@ -290,25 +294,24 @@ export function ThirdPartyUsagePill({
         : !group
           ? t('agy.quota.unknown')
           : worst === undefined
-            ? (buckets.some((b) => b.disabled) ? t('agy.quota.disabled') : t('agy.quota.unknown'))
+            ? worstAmount !== undefined
+              ? t('agy.quota.remainingCount', { n: worstAmount })
+              : (buckets.some((b) => b.disabled) ? t('agy.quota.disabled') : t('agy.quota.unknown'))
             : `${Math.round(worst)}%`
-    const tone: Tone = failed ? 'error' : resolveQuotaTone(worst)
+    const tone: Tone = failed
+      ? 'error'
+      : worst !== undefined
+        ? resolveQuotaTone(worst)
+        : worstAmount !== undefined
+          ? (worstAmount <= 0 ? 'error' : 'ok')
+          : resolveQuotaTone(undefined)
     const fallbackSuffix = matched?.matchKind === 'family-fallback' ? ` (${t('agy.quota.fallbackHint')})` : ''
     const ariaLabel = failed
       ? `${familyName} ${t('agy.quota.readFailed')}${agyData?.error?.message ? `：${agyData.error.message}` : ''}`
       : `${familyName}${fallbackSuffix} ${value}${
           buckets.length
             ? ` · ${buckets
-                .map(
-                  (b) =>
-                    `${windowLabel(b, t)} ${
-                      b.disabled
-                        ? t('agy.quota.disabled')
-                        : bucketPercentage(b) === undefined
-                          ? t('agy.quota.unknown')
-                          : `${Math.round(bucketPercentage(b)!)}%`
-                    }`,
-                )
+                .map((b) => `${windowLabel(b, t)} ${formatBucketValue(b, t)}`)
                 .join(' · ')}`
             : ''
         }`

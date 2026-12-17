@@ -5,19 +5,21 @@
  * 所有决策走同一个纯函数 `evaluateRecordContinuity`，结果显式分为四种：
  * - `reuse`：当前内存连接、账号与桥作用域均有效，直接增量发送（模型或思考档位变化时先原位 `session/set_config_option`，免重放）；
  * - `resume`：历史合法，走 `session/resume` 接回原 ACP 会话并同步当前模型/档位（免重放）；
- * - `reset-fresh`：账号切换 / 无工具切有工具 / 前缀压缩 / 异常中断 / 指纹升级 / 上轮失效会话清理后重试，
+ * - `reset-fresh`：账号切换 / 无工具切有工具 / 有工具切无工具 / 前缀压缩 / 异常中断 / 迟到工具结果 / 待重建标记 / 上轮失效会话清理后重试，
  *   丢弃旧映射并明确重开新会话（保留历史）；
  * - `unrecoverable`：系统提示变化、历史不合法或映射缺失，直接报 `AGY_SESSION_UNRECOVERABLE`。
  */
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
-import type { ContentBlock, GenerateOptions } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentLink } from '../protocol/agent-link.js'
 import { findModelSelector } from './model-router.js'
 import {
   coreMessages,
   corePrefixHash,
+  coreSkeletonPrefixHash,
   developerMessageDigests,
   hasCompactionCheckpoint,
+  hasMatchingLateToolResults,
   hasMatchingTailOutputWithNewInput,
   incrementalMessages,
   looksLikeInterruptedTurn,
@@ -25,7 +27,7 @@ import {
   outputMatches,
   prefixHash,
   prefixMatches,
-  resolveDeveloperRetirementOffset,
+  resolveAlignedPrefixOffset,
   ROUTE_FINGERPRINT_VERSION,
   routeBaseFingerprint,
   routeFingerprint,
@@ -33,7 +35,8 @@ import {
   systemMessagesDigest,
   toolsDigest,
 } from './session-reuse.js'
-import type { SessionMapEntry, SessionStore } from './session-store.js'
+import { sessionStatusOf } from './session-store.js'
+import type { SessionMapEntry, SessionStatus, SessionStore } from './session-store.js'
 
 export interface LiveSession {
   key: string
@@ -44,7 +47,10 @@ export interface LiveSession {
   sentHash: string
   coreSentCount?: number
   coreSentHash?: string
+  coreSkeletonHash?: string
   sentDeveloperDigests?: readonly string[]
+  /** 仅内存态：上一步发送给 ACP 的消息引用快照（用于精确识别工具结果裁剪与图片 offload）。 */
+  sentMessages?: readonly RequestMessage[]
   outputHash?: string
   route: string
   routeBase?: string
@@ -99,7 +105,9 @@ export interface EvaluatedRecord {
   sentHash: string
   coreSentCount?: number
   coreSentHash?: string
+  coreSkeletonHash?: string
   sentDeveloperDigests?: readonly string[]
+  sentMessages?: readonly RequestMessage[]
   outputHash?: string
   route: string
   routeBase?: string
@@ -110,6 +118,7 @@ export interface EvaluatedRecord {
   lastContextTokens?: number
   cancelled?: boolean
   inFlight?: boolean
+  resetPending?: boolean
 }
 
 /**
@@ -123,7 +132,15 @@ export function evaluateRecordContinuity(
 ):
   | { ok: true; needsConfigUpdate: boolean; deltaStartIndex?: number }
   | { ok: false; kind: 'reset-fresh' | 'unrecoverable'; reason: string } {
-  if (record.inFlight === true) {
+  const status: SessionStatus = sessionStatusOf(record)
+  if (status === 'reset-pending') {
+    return {
+      ok: false,
+      kind: 'reset-fresh',
+      reason: '会话已标记待重建（上一轮重建未完成或远端会话已失效），按新会话继续（历史保留）',
+    }
+  }
+  if (status === 'in-flight') {
     return { ok: false, kind: 'reset-fresh', reason: '上一轮在途时进程中断或未正常收尾，按新会话继续（历史保留）' }
   }
   if (record.cwd !== cwd) {
@@ -137,10 +154,6 @@ export function evaluateRecordContinuity(
   }
   let needsConfigUpdate = false
   if (record.route !== routeFingerprint(options)) {
-    // 模型与思考档位均是 ACP 运行时可调的 `config_option`（真机实测：live 复用与跨进程 resume
-    // 均支持原位 `session/set_config_option` 热切模型与思考档位并保留上下文）。
-    // 只要 provider 与 system 保持一致（routeBase 或 routeSystem 匹配），就原位切换而非冷重放，
-    // 彻底避免长会话重放撞上 agy 单次 USER_INPUT ~180KB 截断上限。
     const sameBase = record.routeBase !== undefined && record.routeBase === routeBaseFingerprint(options)
     const sameSystem = record.routeSystem !== undefined && record.routeSystem === routeSystemFingerprint(options)
     if (!sameBase && !sameSystem) {
@@ -150,20 +163,14 @@ export function evaluateRecordContinuity(
   }
 
   let deltaStartIndex: number | undefined
-  let adjustedByDevRetirement = false
-  if (options.messages.length > record.sentCount && prefixMatches(options.messages, record.sentCount, record.sentHash)) {
-    deltaStartIndex = record.sentCount
-  } else {
-    const retiredOffset = resolveDeveloperRetirementOffset(options.messages, record)
-    if (retiredOffset !== undefined && retiredOffset < options.messages.length) {
-      deltaStartIndex = retiredOffset
-      adjustedByDevRetirement = true
-    }
+  let adjustedByPrefixAlignment = false
+  const aligned = resolveAlignedPrefixOffset(options.messages, record)
+  if (aligned !== undefined && aligned.offset < options.messages.length) {
+    deltaStartIndex = aligned.offset
+    adjustedByPrefixAlignment = aligned.adjusted
   }
 
   if (deltaStartIndex === undefined) {
-    // 上下文压缩（/compact）会把消息条数大幅缩减并插入 compact-checkpoint；
-    // 必须在长度检查阶段识别，否则会被误判为「没有严格追加的新输入」而判死对话。
     if (hasCompactionCheckpoint(options.messages)) {
       return { ok: false, kind: 'reset-fresh', reason: '会话已触发上下文压缩，按新会话开始' }
     }
@@ -179,19 +186,28 @@ export function evaluateRecordContinuity(
   }
 
   const fresh = options.messages.slice(deltaStartIndex)
+  if (record.cancelled !== true && fresh.some((message) => message.role === 'tool')) {
+    // 已结束的 prompt 无法再通过 MCP 续轮：严格校验 outputHash 与 toolCallId 一一对应后再走 reset-fresh，
+    // 不允许孤儿/重复/跨轮结果落入下方「疑似异常中断」的宽松分支。
+    if (hasMatchingLateToolResults(fresh, record.outputHash)) {
+      return {
+        ok: false,
+        kind: 'reset-fresh',
+        reason: '检测到上一轮已结束但存在匹配的迟到工具结果，按新会话继续（历史保留）',
+      }
+    }
+    return { ok: false, kind: 'unrecoverable', reason: '新增消息包含未匹配的工具结果' }
+  }
   if (record.cancelled !== true && !outputMatches(fresh, record.outputHash)) {
     if (looksLikeInterruptedTurn(fresh, record.outputHash)) {
       return { ok: false, kind: 'reset-fresh', reason: `上一轮疑似异常中断（映射停在 sent=${record.sentCount}），按新会话开始` }
     }
     return { ok: false, kind: 'unrecoverable', reason: '上一轮输出已变化或来自其他会话' }
   }
-  if (record.cancelled !== true && fresh.some((message) => message.role === 'tool')) {
-    return { ok: false, kind: 'unrecoverable', reason: '新增消息包含未匹配的工具结果' }
-  }
   if (incrementalMessages(options.messages, deltaStartIndex, { skipToolResults: record.cancelled === true }).length === 0) {
     return { ok: false, kind: 'unrecoverable', reason: '没有可发送的增量消息' }
   }
-  return adjustedByDevRetirement
+  return adjustedByPrefixAlignment
     ? { ok: true, needsConfigUpdate, deltaStartIndex }
     : { ok: true, needsConfigUpdate }
 }
@@ -219,12 +235,58 @@ export class SessionCoordinator {
     return undefined
   }
 
+  /** 判断指定共享链路上是否存在其它未失效的内存活会话（含处于两轮间隙的空闲对话）。 */
+  hasOtherLiveSessionsOnLink(link: AgentLink, excludeSessionId: string): boolean {
+    for (const item of this.#live.values()) {
+      if (item.link === link && item.sessionId !== excludeSessionId) return true
+    }
+    return false
+  }
+
+  /** 允许下一次对该键的请求走干净 `reset-fresh`（例如 `openNew()` 或 `buildFullPrompt()` 瞬态失败后保留重试令牌）。 */
+  markAllowFreshRetry(key: string): void {
+    this.#recoverableFreshResets.add(key)
+  }
+
+  /**
+   * 丢弃内存句柄并将磁盘映射标记为 `resetPending: true`（不删除条目），
+   * 避免 `openNew()` 瞬态失败或 `-32002` 后发生进程重启 / 插件重载导致永久锁死（Issue #23）。
+   */
+  markResetPending(
+    key: string,
+    options?: {
+      live?: LiveSession
+      entry?: SessionMapEntry
+      allowFreshRetry?: boolean
+    },
+  ): void {
+    const live = options?.live ?? this.#live.get(key)
+    this.#live.delete(key)
+    if (options?.allowFreshRetry === true) this.#recoverableFreshResets.add(key)
+    else this.#recoverableFreshResets.delete(key)
+    if (!this.#store) return
+    const existing = options?.entry ?? this.#store.peek(key)
+    const base = existing ?? (live ? this.snapshotEntry(live) : undefined)
+    if (!base) return
+    const { inFlight: _ignored, ...cleanBase } = base
+    this.#store.set(key, {
+      ...cleanBase,
+      resetPending: true,
+      updatedAt: Math.max(Date.now(), cleanBase.updatedAt + 1),
+    })
+  }
+
+  async flushStore(): Promise<void> {
+    await this.#store?.flush()
+  }
+
   /**
    * 决定本轮聊天对指定 `key` 应走哪条路径。
    */
   async decide(input: {
     key: string
     options: GenerateOptions
+    cwd?: string
     hasPriorHistory: boolean
     isSeededSession?: boolean
     /** 分叉/种子会话的父会话键（`<parentSessionId>::chat`），用于尝试免冷重放 `session/fork`。 */
@@ -240,6 +302,7 @@ export class SessionCoordinator {
     const {
       key,
       options,
+      cwd,
       hasPriorHistory,
       isSeededSession = false,
       parentKey,
@@ -250,11 +313,11 @@ export class SessionCoordinator {
       currentAccountRevision,
       log,
     } = input
+    const effectiveCwd = cwd ?? this.#cwd
     const live = this.#live.get(key)
 
     // 1. 优先检查内存句柄
     if (live) {
-      // 当前账号重新登录（同 accountId 但 revision 递增）：清掉旧句柄并新建会话以启用新凭据。
       if (
         currentAccountId !== undefined
         && live.accountId === currentAccountId
@@ -262,21 +325,28 @@ export class SessionCoordinator {
         && live.accountRevision !== undefined
         && live.accountRevision !== currentAccountRevision
       ) {
-        this.drop(key, true)
+        this.markResetPending(key, { live })
+        await this.#store?.flush()
         return { kind: 'reset-fresh', reason: '当前账号已重新登录，按新会话继续（历史保留）' }
       }
-      const check = evaluateRecordContinuity(live, options, this.#cwd, currentAccountId)
+      const check = evaluateRecordContinuity(live, options, effectiveCwd, currentAccountId)
       if (!check.ok) {
-        // 仅 reset-fresh 需要销毁旧映射准备重建；unrecoverable 仅拒绝本次异常请求，
-        // 绝不顺手清空原本有效的会话映射，避免把一次性异常放大为永久「无映射」死锁。
-        if (check.kind === 'reset-fresh') this.drop(key, true)
+        if (check.kind === 'reset-fresh') {
+          this.markResetPending(key, { live })
+          await this.#store?.flush()
+        }
         return { kind: check.kind, reason: check.reason }
       }
-      // 第 1 轮未挂 MCP 桥，本轮首次带上工具：旧 ACP 会话上没有 dsh-tools server，必须重建挂载。
       const needsTools = (options.tools?.length ?? 0) > 0
       if (!live.usesTools && needsTools) {
-        this.drop(key, true)
+        this.markResetPending(key, { live })
+        await this.#store?.flush()
         return { kind: 'reset-fresh', reason: '当前会话首次启用工具，需新建 ACP 会话以挂载 MCP 桥' }
+      }
+      if (live.usesTools && !needsTools) {
+        this.markResetPending(key, { live })
+        await this.#store?.flush()
+        return { kind: 'reset-fresh', reason: '当前会话已停用工具，需新建无 MCP 桥的 ACP 会话' }
       }
       const linkAlive = !live.link.closed
       const bridgeValid = !live.usesTools || hasValidBridgeScope(key)
@@ -298,7 +368,7 @@ export class SessionCoordinator {
         }
         if (check.deltaStartIndex !== undefined) {
           log?.info(
-            `antigravity-acp: 检测到历史 developer 注入消息已退休（offset ${live.sentCount} → ${check.deltaStartIndex}），`
+            `antigravity-acp: 检测到历史注入消息已退休（offset ${live.sentCount} → ${check.deltaStartIndex}），`
             + '已按主干原位对齐复用原 ACP 会话（免冷重放）',
           )
         }
@@ -340,7 +410,7 @@ export class SessionCoordinator {
       }
       const parentRecord: EvaluatedRecord | undefined = parentLive ?? (await this.#store?.get(parentKey))
       if (!parentRecord) return undefined
-      const parentCheck = evaluateRecordContinuity(parentRecord, options, this.#cwd, currentAccountId)
+      const parentCheck = evaluateRecordContinuity(parentRecord, options, effectiveCwd, currentAccountId)
       if (!parentCheck.ok) return undefined
       return {
         kind: 'fork',
@@ -369,19 +439,21 @@ export class SessionCoordinator {
         return { kind: 'reset-fresh', reason: '分叉会话首次接入 ACP，按新会话开始（历史保留）' }
       }
       if (lastAssistantForeign) {
-        // 切回场景：上一条回复明确来自其它 provider，ACP 侧不存在需要对齐的输出，冷重放安全。
         return { kind: 'reset-fresh', reason: '从其它 provider 切回且缺少会话映射，按新会话继续（历史保留）' }
       }
       return { kind: 'unrecoverable', reason: '没有可用的会话映射' }
     }
-    const check = evaluateRecordContinuity(entry, options, this.#cwd, currentAccountId)
+    const check = evaluateRecordContinuity(entry, options, effectiveCwd, currentAccountId)
     if (!check.ok) {
-      if (check.kind === 'reset-fresh') this.#store?.delete(key)
+      if (check.kind === 'reset-fresh') {
+        this.markResetPending(key, { entry })
+        await this.#store?.flush()
+      }
       return { kind: check.kind, reason: check.reason }
     }
     if (check.deltaStartIndex !== undefined) {
       log?.info(
-        `antigravity-acp: 检测到历史 developer 注入消息已退休（offset ${entry.sentCount} → ${check.deltaStartIndex}），`
+        `antigravity-acp: 检测到历史注入消息已退休（offset ${entry.sentCount} → ${check.deltaStartIndex}），`
         + '将按主干原位对齐 session/resume（免冷重放）',
       )
     }
@@ -397,6 +469,7 @@ export class SessionCoordinator {
     key: string
     sessionId: string
     link: AgentLink
+    cwd?: string
     options: GenerateOptions
     systemViaMeta: boolean
     configOptions?: readonly SessionConfigOption[]
@@ -409,12 +482,14 @@ export class SessionCoordinator {
       key: input.key,
       sessionId: input.sessionId,
       link: input.link,
-      cwd: this.#cwd,
+      cwd: input.cwd ?? this.#cwd,
       sentCount: input.options.messages.length,
       sentHash: prefixHash(input.options.messages),
       coreSentCount: core.length,
       coreSentHash: corePrefixHash(input.options.messages),
+      coreSkeletonHash: coreSkeletonPrefixHash(input.options.messages),
       sentDeveloperDigests: developerMessageDigests(input.options.messages),
+      sentMessages: [...input.options.messages],
       route: routeFingerprint(input.options),
       routeBase: routeBaseFingerprint(input.options),
       routeSystem: routeSystemFingerprint(input.options),
@@ -436,11 +511,8 @@ export class SessionCoordinator {
     entry: SessionMapEntry
     link: AgentLink
     usesTools: boolean
-    /** 恢复时已完成原位模型/档位同步的新路由指纹（优先覆盖旧映射）。 */
     route?: string
-    /** 恢复时已完成原位模型同步的新 routeBase（优先覆盖旧映射，旧映射缺省时顺便补齐）。 */
     routeBase?: string
-    /** 旧映射没有 `routeSystem` 时用它补上（调用方按当前请求算）。 */
     routeSystem?: string
     configOptions?: readonly SessionConfigOption[]
     systemDigest?: string
@@ -461,11 +533,10 @@ export class SessionCoordinator {
       sentHash: input.entry.sentHash,
       ...(input.entry.coreSentCount === undefined ? {} : { coreSentCount: input.entry.coreSentCount }),
       ...(input.entry.coreSentHash === undefined ? {} : { coreSentHash: input.entry.coreSentHash }),
+      ...(input.entry.coreSkeletonHash === undefined ? {} : { coreSkeletonHash: input.entry.coreSkeletonHash }),
       ...(input.entry.sentDeveloperDigests === undefined ? {} : { sentDeveloperDigests: [...input.entry.sentDeveloperDigests] }),
       outputHash: input.entry.outputHash,
       route: resolvedRoute,
-      // 旧映射没有 routeBase/routeSystem 时由调用方按当前请求补齐；两处都没有则留空，
-      // 判定退回「不可恢复」的保守语义。
       ...(resolvedRouteBase === undefined ? {} : { routeBase: resolvedRouteBase }),
       ...(resolvedRouteSystem === undefined ? {} : { routeSystem: resolvedRouteSystem }),
       routeVersion: input.entry.routeVersion,
@@ -489,6 +560,7 @@ export class SessionCoordinator {
     sessionId: string
     parentEntry: EvaluatedRecord
     link: AgentLink
+    cwd?: string
     usesTools: boolean
     route: string
     routeBase: string
@@ -504,12 +576,14 @@ export class SessionCoordinator {
       key: input.key,
       sessionId: input.sessionId,
       link: input.link,
-      cwd: input.parentEntry.cwd,
+      cwd: input.cwd ?? input.parentEntry.cwd,
       sentCount: input.parentEntry.sentCount,
       sentHash: input.parentEntry.sentHash,
       ...(input.parentEntry.coreSentCount === undefined ? {} : { coreSentCount: input.parentEntry.coreSentCount }),
       ...(input.parentEntry.coreSentHash === undefined ? {} : { coreSentHash: input.parentEntry.coreSentHash }),
+      ...(input.parentEntry.coreSkeletonHash === undefined ? {} : { coreSkeletonHash: input.parentEntry.coreSkeletonHash }),
       ...(input.parentEntry.sentDeveloperDigests === undefined ? {} : { sentDeveloperDigests: [...input.parentEntry.sentDeveloperDigests] }),
+      ...(input.parentEntry.sentMessages === undefined ? {} : { sentMessages: [...input.parentEntry.sentMessages] }),
       ...(input.parentEntry.outputHash === undefined ? {} : { outputHash: input.parentEntry.outputHash }),
       route: input.route,
       routeBase: input.routeBase,
@@ -577,9 +651,6 @@ export class SessionCoordinator {
 
   /**
    * 在 prompt 发出前将磁盘映射标记为 `inFlight: true` 并刷盘。
-   *
-   * 相比直接删条目：既保证进程崩溃/重启或取消宽限超时后绝不复用在途脏会话，
-   * 又保留「该会话确实存在过且是在途中断」的证据，下一轮可安全 `reset-fresh` 而不是误报无映射。
    */
   async markInFlightBeforePrompt(live: LiveSession): Promise<void> {
     delete live.cancelled
@@ -592,6 +663,9 @@ export class SessionCoordinator {
       sentHash: live.sentHash,
       ...(live.coreSentCount !== undefined && live.coreSentHash !== undefined
         ? { coreSentCount: live.coreSentCount, coreSentHash: live.coreSentHash }
+        : {}),
+      ...(live.coreSentCount !== undefined && live.coreSkeletonHash !== undefined
+        ? { coreSkeletonHash: live.coreSkeletonHash }
         : {}),
       ...(live.sentDeveloperDigests === undefined ? {} : { sentDeveloperDigests: [...live.sentDeveloperDigests] }),
       outputHash: live.outputHash ?? outputHash([]),
@@ -620,7 +694,7 @@ export class SessionCoordinator {
   /**
    * 仅当持久化表仍指向同一 `expectedSessionId` 且内存尚未建立新会话时回写快照：
    * 供 `releaseConversation` 在 `pendingCancel` 正常结清后将磁盘 `inFlight: true` 翻为 `cancelled: true`，
-   * 或在 `-32002` 会话不存在时删除失效记录。
+   * 或在 `-32002` 会话不存在时标记 `resetPending: true`。
    */
   async finalizeReleasedCancel(
     key: string,
@@ -632,7 +706,12 @@ export class SessionCoordinator {
     const current = await this.#store.get(key)
     if (!current || current.sessionId !== expectedSessionId) return
     if (options?.deleteIfMissingOnPeer) {
-      this.#store.delete(key)
+      const { inFlight: _ignored, ...rest } = current
+      this.#store.set(key, {
+        ...rest,
+        resetPending: true,
+        updatedAt: Math.max(Date.now(), current.updatedAt + 1),
+      })
       return
     }
     const entry = this.snapshotEntry(live)
@@ -640,7 +719,7 @@ export class SessionCoordinator {
     this.#store.set(key, entry)
   }
 
-  /** 回合完成、取消或干净失败后推进已发送游标并落盘；异常/不可复用失败时丢弃映射。 */
+  /** 回合完成、取消或干净失败后推进已发送游标并落盘；异常/不可复用失败时保留磁盘 `inFlight` 供自愈。 */
   advance(
     live: LiveSession,
     options: GenerateOptions,
@@ -649,17 +728,21 @@ export class SessionCoordinator {
     outcome: TurnDeliveryOutcome,
     advanceOptions?: { allowFreshRetry?: boolean },
   ): void {
+    if (this.#live.get(live.key) !== live) return
     if (outcome === 'failed') {
-      this.drop(live.key, true, { allowFreshRetry: advanceOptions?.allowFreshRetry })
+      // 保留磁盘中已由 markInFlightBeforePrompt 写入的 inFlight: true（不 deletePersisted），
+      // 既防止毒丸会话被复用，又确保跨进程重启后仍可通过 inFlight: true 触发 reset-fresh 自愈。
+      this.drop(live.key, false, { allowFreshRetry: advanceOptions?.allowFreshRetry })
       return
     }
-    if (this.#live.get(live.key) !== live) return
     if (promptSettled) delete live.inFlight
     live.sentCount = options.messages.length
     live.sentHash = prefixHash(options.messages)
     live.coreSentCount = coreMessages(options.messages).length
     live.coreSentHash = corePrefixHash(options.messages)
+    live.coreSkeletonHash = coreSkeletonPrefixHash(options.messages)
     live.sentDeveloperDigests = developerMessageDigests(options.messages)
+    live.sentMessages = [...options.messages]
     live.outputHash = outputHash(emitted)
     live.systemDigest = systemMessagesDigest(options.messages)
     if (outcome === 'cancelled') {
@@ -700,6 +783,9 @@ export class SessionCoordinator {
       sentHash: live.sentHash,
       ...(live.coreSentCount !== undefined && live.coreSentHash !== undefined
         ? { coreSentCount: live.coreSentCount, coreSentHash: live.coreSentHash }
+        : {}),
+      ...(live.coreSentCount !== undefined && live.coreSkeletonHash !== undefined
+        ? { coreSkeletonHash: live.coreSkeletonHash }
         : {}),
       ...(live.sentDeveloperDigests === undefined ? {} : { sentDeveloperDigests: [...live.sentDeveloperDigests] }),
       outputHash: hash,
