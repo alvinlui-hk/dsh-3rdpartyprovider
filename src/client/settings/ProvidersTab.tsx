@@ -17,7 +17,13 @@ import {
   Tag,
 } from 'dsh-provider-ui'
 import type { Tone } from 'dsh-provider-ui'
-import { CATALOG_GROUP_IDS, GROUP_META, PLAN_SUPPORTED_MODELS, RELAY_GROUP_IDS } from '../../shared/rpc-contract.js'
+import {
+  CATALOG_GROUP_IDS,
+  GROUP_META,
+  isCatalogModelSupported,
+  PLAN_SUPPORTED_MODELS,
+  RELAY_GROUP_IDS,
+} from '../../shared/rpc-contract.js'
 import type { PlanProvider } from '../../shared/rpc-contract.js'
 import { PlanQuotaPanel } from './PlanQuotaPanel.js'
 import type {
@@ -473,20 +479,26 @@ function GrokSubscriptionBar({
 
   if (!enabled) return null
 
-  const sub = snap?.subscription ?? null
+  const rawSub = snap?.gateway === 'xai' ? (snap.subscription ?? null) : null
+  const sub = rawSub && typeof rawSub.percent === 'number' && Number.isFinite(rawSub.percent) ? rawSub : null
+  const subProducts = sub && Array.isArray(sub.products) ? sub.products : []
   const periodLabel =
     sub?.period === 'weekly'
       ? t('grok.usage.weekly')
       : sub?.period === 'monthly'
         ? t('grok.usage.monthly')
         : t('grok.usage.quota')
-  const remaining = sub ? Math.max(0, 100 - sub.percent) : undefined
+  const remaining = sub ? Math.min(100, Math.max(0, Math.round(100 - sub.percent))) : undefined
   const tone = sub ? resolveQuotaTone(remaining) : 'idle'
 
   const metaItems: string[] = []
   if (sub?.resetAt) metaItems.push(t('grok.usage.resetInline', { time: formatShortTime(sub.resetAt) }))
-  if (sub?.products && sub.products.length > 0) {
-    metaItems.push(sub.products.map((p) => `${p.product} ${p.percent}%`).join(' · '))
+  if (subProducts.length > 0) {
+    metaItems.push(
+      subProducts
+        .map((p) => `${p.product} ${Math.min(100, Math.max(0, Math.round(100 - p.percent)))}%`)
+        .join(' · '),
+    )
   }
   if (sub?.prepaidBalance !== undefined) {
     metaItems.push(t('grok.usage.prepaidInline', { balance: formatBalance(sub.prepaidBalance, 'USD') }))
@@ -952,8 +964,14 @@ function CatalogProviderCard({
     !running && state?.job.phase === 'done' && state.job.detail ? state.job.detail : null
 
   const allow = PLAN_SUPPORTED_MODELS[groupId]
+  const liveReportIds = React.useMemo(
+    () => new Set((state?.report?.models ?? []).map((m) => m.id)),
+    [state?.report],
+  )
   const unsupported = allow
-    ? (state?.models ?? []).map((m) => m.id).filter((id) => !allow.has(id))
+    ? (state?.models ?? [])
+        .map((m) => m.id)
+        .filter((id) => !isCatalogModelSupported(groupId, id, liveReportIds))
     : []
   const fillable = state?.specFillPending ?? 0
 

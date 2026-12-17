@@ -2,6 +2,37 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.5.1 — 2026-12-17
+
+Post-2.5.0 deep audit & DSH `0.3.0-rc.2` / `0.3.0-rc.3` stabilization release: coding-plan model catalog updates, relay probing & sync hardening, Antigravity (ACP) lifecycle/schema/image-attachment alignment, and React 19 Client UI polish.
+
+### Added & Updated
+
+- **Qwen Token Plan & MiniMax M Plan catalog updates**:
+  - Qwen Token Plan adds verified fallback specs for `deepseek-v4.1-flash-1214` and Team-tier models, supports Day-0 dynamic discovery on dedicated `token-plan.*` endpoints while filtering non-chat `happyhorse` and retired `-preview` aliases, and preserves the last successful scan report across transient rescan failures.
+  - MiniMax M Plan adds verified support for `DeepSeek-Flash` while continuing to guard against off-plan models.
+  - Relay specs add `128K` output cap and `xhigh`/`max` reasoning fallback for `gpt-6.3-astra`, and veto synthetic `off` levels on RC Codex.
+
+### Fixed
+
+- **Built-in catalog route & hidden-model preservation**:
+  - `catalog-key` routes with user-configured `profile.baseURL` (such as MiniMax CN) are used directly for live scanning and are no longer rewritten on every `syncVolatileConfig()` pass.
+  - Hidden hand-tuned models on built-in catalog providers stay preserved across live scans, spec-fills, and pruning.
+  - `ThirdPartyController.removeGroup()` claims the group before queueing behind `_syncTail` so concurrent `startConnect()` calls report `BUSY` instead of being silently cleared, and `testModel()` guards corrupted non-array `profile.models` with `UNKNOWN_MODEL`.
+- **Probing, `reasoningEfforts` & quota/billing edge cases**:
+  - Guards `grokReasoningEffortsFor()` and `ladderFromValues()` against `off`-only `reasoningEfforts` maps rejected by `@deepseek-ai/dsh-llm-pi-ai` in DSH 0.3.0, and handles `limit: 0` exhausted Grok billing payloads cleanly.
+  - `largestCap()` marks output caps unconfirmed instead of locking in `64K` when a probe's time budget runs out mid-flight, and outage re-probes preserve previously confirmed `CatalogStore` capabilities.
+  - Clamps Qwen `>1.0` quota overrun ratios to `100%` used (instead of dividing by `100`), redacts `login_qwencloud_ticket` secrets, computes MiniMax count-only usage percentages, and guards `PlanController.readUsage()` with an epoch counter so in-flight polls cannot repopulate cache after `signOut()`.
+- **Antigravity (ACP) DSH 0.3.0 alignment & lifecycle hardening**:
+  - Exposes retryable `AGY_*` and built-in DSH codes via `providerRetryPolicy()`, accurately classifies `429` / `5xx` / trailing-newline quota banners / context-window overflow without multiline false positives, and strips MCP bridge tools & `<dsh-tool-policy>` on auxiliary calls while preserving `defaultEffort` during QuickTest.
+  - Supports `attachments.readImageRequest()` with `readImage()` fallback, `IMAGE_OFFLOAD_REQUIRED`, offloaded `readonlyPath` recovery, `imageRequestPricing`, and `resolveModel` `AbortSignal` cancellation.
+  - Detaches adapter/runtime resources synchronously in `deactivateRuntime()` before awaiting `cleaner.flush()` so concurrent re-activation survives, awaits async Cordis scope teardown, cancels parked tool turns on `agent/status` idle or `session/disposed` without tearing down the shared `AgentLink`, re-arms `idleRecycleMs` after cancelled turns, and keeps `inFlight` persisted until `pendingCancel` settles.
+  - Handles non-human `UserMessage` sources (`goal` / `subagent`) in `latestUserRequest()` / `fitMessagesToBudget()`, preserves `ToolResultMessage` across mid-turn human steering, falls back to cold replay when `session/fork` is unsupported or the parent is `inFlight`, preserves open Windows conversation DBs across account relogin, unions warm-cache models with live CLI output per account, and hardens Go RE2 / nullable union / `$ref` / `allOf` tool schema sanitization and single-oversized-tool hard-budget routing.
+- **Typert RPC & Client UI**:
+  - Wires `result.decode` across `STARAPI_REMOTE_INVOCATIONS` and prioritizes bracketed `[CODE]` prefixes in `decodeCodedError()` over generic transport codes.
+  - `ThirdPartyUsagePill` shows `Loading…` (instead of `Failed`) before the first gateway poll settles and prevents crashes or `NaN%` rendering when switching synchronously from a Coding Plan model to Grok (`xai`).
+  - `PlanQuotaPanel` clears stale RPC error banners after recovery and surfaces rejected-key / expired-session warnings; `planSignIn` invalidates stale gateway errors immediately; **Providers & Keys** and **Built-in Providers** display split configured counts; and `AdvancedTab` refreshes storage stats after background account switches.
+
 ## 2.5.0 — 2026-12-16
 
 Compatibility release for **DSH 0.3.0** (`0.3.0-rc.2`). DSH 0.3.0 refuses plugins whose

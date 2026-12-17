@@ -9,13 +9,14 @@
  * - 登录/导入全程采用 `.dsh-isolation-unverified` fail-closed 隔离自证。
  */
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { mkdir, rename, rm } from 'node:fs/promises'
+import { copyFile, mkdir, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { redactSensitiveText } from '../runtime/redact.js'
 import type { AgyAuthDriver, AgyInteractiveLoginSession } from './agy-auth-driver.js'
 import {
+  CLI_TOKEN_SUBPATH,
   clearIsolationUnverified,
   ensureAccountSubdirs,
   hasIsolatedStoreFile,
@@ -412,6 +413,7 @@ export class AccountsManager {
     const staging = target.staging as string
     this.importing = true
     this.setAuth({ phase: 'exchanging', message: '正在交由官方 agy 验证并刷新 refresh_token…', accountId: target.id, startedAt: this.now() })
+    let committedHome = false
 
     try {
       ensureAccountSubdirs(staging)
@@ -439,18 +441,23 @@ export class AccountsManager {
         }
       }
 
-      await this.replaceAccountDir(staging, target.home)
+      await this.commitAccountStaging(target, staging)
+      committedHome = true
 
       let autoActivated = false
       if (target.kind === 'add') {
         if (this.activeRecordId() === SYSTEM_ACCOUNT_ID && !hasIsolatedStoreFile(this.homeDir) && this.authDriver) {
           await this.refreshSystemReady(true)
+          if (this.disposed) throw new Error('插件已停止，导入已取消')
         }
         autoActivated = this.commitNewAccount(target, target.home, probe.email)
       } else {
         this.syncFromDisk()
         const record = this.file.accounts.find((row) => row.id === target.id)
-        if (!record) throw new Error('目标账号已删除，导入已取消')
+        if (!record) {
+          void this.removePathQuietly(target.home)
+          throw new Error('目标账号已删除，导入已取消')
+        }
         if (probe.email) record.email = probe.email
         this.persist()
       }
@@ -464,6 +471,9 @@ export class AccountsManager {
       return { snapshot: this.snapshot(), message: doneMessage }
     } catch (error) {
       void this.removePathQuietly(staging)
+      if (committedHome && target.kind === 'add') {
+        void this.removePathQuietly(target.home)
+      }
       const message = redactSensitiveText(error instanceof Error ? error.message : String(error))
       if (!this.disposed) {
         this.setAuth({ phase: 'failed', message, accountId: target.id })
@@ -572,6 +582,7 @@ export class AccountsManager {
 
   private async finishLogin(active: ActiveLogin, beforeStore: ReadonlyMap<string, StoreFileStat>): Promise<void> {
     const { target, workDir } = active
+    let committedHome = false
     try {
       const outcome = await active.session.result
       if (active.cancelled || this.login !== active || this.disposed) {
@@ -613,7 +624,8 @@ export class AccountsManager {
       }
 
       const finalHome = target.home
-      await this.replaceAccountDir(target.staging as string, finalHome)
+      await this.commitAccountStaging(target, target.staging as string)
+      committedHome = true
 
       if (active.cancelled || this.login !== active || this.disposed) {
         if (target.kind === 'add') void this.removePathQuietly(finalHome)
@@ -624,6 +636,10 @@ export class AccountsManager {
       if (target.kind === 'add') {
         if (this.activeRecordId() === SYSTEM_ACCOUNT_ID && !hasIsolatedStoreFile(this.homeDir) && this.authDriver) {
           await this.refreshSystemReady(true)
+          if (active.cancelled || this.login !== active || this.disposed) {
+            void this.removePathQuietly(finalHome)
+            return
+          }
         }
         autoActivated = this.commitNewAccount(target, finalHome, email)
       } else {
@@ -649,6 +665,9 @@ export class AccountsManager {
     } catch (error) {
       if (this.login === active) this.login = undefined
       void this.removePathQuietly(target.staging)
+      if (committedHome && target.kind === 'add') {
+        void this.removePathQuietly(target.home)
+      }
       if (active.cancelled || this.disposed) return
       const message = redactSensitiveText(error instanceof Error ? error.message : String(error))
       this.setAuth({ phase: 'failed', message, accountId: target.id })
@@ -746,6 +765,26 @@ export class AccountsManager {
     return hasIsolatedStoreFile(this.homeDir) || this.systemProbedReady
   }
 
+  /**
+   * 提交 staging 目录中的隔离登录态：
+   * - 新建账号（或原目录不存在）直接原子重命名整个目录；
+   * - `relogin` 仅原子替换 `<accountDir>/.gemini/antigravity-cli/antigravity-oauth-token`（零读取凭据内容），
+   *   既避免 Windows 上常驻 `agy acp` 持有 `conversations/*.db` 导致目录 `rename` 报 `EPERM`/`EBUSY`，
+   *   也完整保留该账号已持久化的所有 ACP 历史对话数据库。
+   */
+  private async commitAccountStaging(target: LoginTarget, staging: string): Promise<void> {
+    if (target.kind === 'relogin' && existsSync(target.home)) {
+      ensureAccountSubdirs(target.home)
+      const stagingToken = join(staging, ...CLI_TOKEN_SUBPATH)
+      const targetToken = join(target.home, ...CLI_TOKEN_SUBPATH)
+      await replaceTokenFileWithRetry(stagingToken, targetToken)
+      clearIsolationUnverified(target.home)
+      await this.removePathQuietly(staging)
+      return
+    }
+    await this.replaceAccountDir(staging, target.home)
+  }
+
   private async replaceAccountDir(staging: string, targetHome: string): Promise<void> {
     await mkdir(this.baseDir, { recursive: true })
     if (!existsSync(targetHome)) {
@@ -773,4 +812,27 @@ export class AccountsManager {
       }
     } catch { /* 清理失败不影响启动 */ }
   }
+}
+
+const WINDOWS_RENAME_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+async function replaceTokenFileWithRetry(stagingToken: string, targetToken: string): Promise<void> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await rename(stagingToken, targetToken)
+      return
+    } catch (error) {
+      lastError = error
+      const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
+      if (!WINDOWS_RENAME_LOCK_CODES.has(code)) throw error
+      await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)))
+    }
+  }
+  try {
+    await copyFile(stagingToken, targetToken)
+  } catch {
+    throw lastError
+  }
+  await rm(stagingToken, { force: true }).catch(() => undefined)
 }

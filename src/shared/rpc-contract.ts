@@ -151,11 +151,12 @@ export function isCatalogGroupId(value: unknown): value is CatalogGroupId {
 
 /**
  * Chat models each subscription plan actually includes, copied from the vendors' own plan pages
- * (verified 2026-12-09). Shared across Host and Web Client so `src/client/*` never imports `src/core/*`.
+ * (verified 2026-12-16). Shared across Host and Web Client so `src/client/*` never imports `src/core/*`.
  *
  * - Qwen Token Plan Individual: https://docs.qwencloud.com/token-plan/personal/token-plan-personal-overview#tpp01-h-models
+ * - Qwen Token Plan Team:       https://docs.qwencloud.com/token-plan/team/token-plan-team-overview
  * - Z.ai GLM Coding Plan:       https://docs.z.ai/devpack/overview ("All plans support GLM-5.4, GLM-5.3 and GLM-5.3-Flash")
- * - MiniMax M Plan:             https://platform.minimax.io/docs/m-plan/intro (LLM row: M4, M3.1 Flash on every tier)
+ * - MiniMax M Plan:             https://platform.minimax.io/docs/m-plan/intro (LLM row: M4, M3.1 Flash, DeepSeek V4.1 Flash on every tier)
  */
 export const PLAN_SUPPORTED_MODELS: Readonly<Record<string, ReadonlySet<string>>> = {
   'qwen-plan': new Set([
@@ -164,24 +165,64 @@ export const PLAN_SUPPORTED_MODELS: Readonly<Record<string, ReadonlySet<string>>
     'qwen3.8-flash',
     'qwen3.7-max',
     'qwen3.7-plus',
+    'qwen3.6-plus',
     'qwen3.6-flash',
     'glm-5.4',
     'glm-5.3',
     'glm-5.2',
+    'glm-5.1',
+    'glm-5',
     'deepseek-v4-pro',
     'deepseek-v4-pro-0813',
     'deepseek-v4-flash-0731',
     'deepseek-v4.1-flash',
     'deepseek-v4.1-flash-1017',
+    'deepseek-v4.1-flash-1214',
+    'kimi-k3.1-pro',
+    'kimi-k2.7-code',
+    'kimi-k2.6',
+    'kimi-k2.5',
+    'MiniMax-M2.5',
   ]),
   zai: new Set(['glm-5.4', 'glm-5.3', 'glm-5.3-flash']),
-  minimax: new Set(['MiniMax-M4', 'MiniMax-M3.1-Flash']),
+  minimax: new Set(['MiniMax-M4', 'MiniMax-M3.1-Flash', 'DeepSeek-Flash']),
 }
 
 /** True when the plan documents this exact model ID as included. Unknown families allow everything. */
 export function planSupports(groupId: string, modelId: string): boolean {
   const allow = PLAN_SUPPORTED_MODELS[groupId]
   return allow === undefined || allow.has(modelId)
+}
+
+/**
+ * Qwen Token Plan serves `/models` from a dedicated `token-plan.*` gateway that already returns
+ * ONLY the models included in the caller's Individual or Team subscription (unlike Z.ai and
+ * MiniMax, whose `/models` endpoints advertise their full pay-as-you-go public catalogues).
+ * Trusting chat models returned by a dedicated Token Plan host guarantees Day-0 discovery when
+ * Qwen adds a new model before the next plugin release.
+ */
+export function isDedicatedPlanEndpoint(groupId: string, rootUrl: string): boolean {
+  if (groupId !== 'qwen-plan') return false
+  try {
+    const hostname = new URL(rootUrl).hostname
+    return /^token-plan\./i.test(hostname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True when `modelId` is either in `PLAN_SUPPORTED_MODELS[groupId]` OR was confirmed present in
+ * the latest live scan report (`liveReportIds`, e.g. a newly released model on Qwen's dedicated
+ * `token-plan.*` endpoint).
+ */
+export function isCatalogModelSupported(
+  groupId: string,
+  modelId: string,
+  liveReportIds?: ReadonlySet<string>,
+): boolean {
+  if (planSupports(groupId, modelId)) return true
+  return liveReportIds?.has(modelId) === true
 }
 
 export function isRelayGroupId(value: unknown): value is RelayGroupId {
@@ -271,6 +312,9 @@ export function decodeCodedError(error: unknown): { code: string; detail: string
     const rawCode = (error as { code: string }).code
     const rawMsg = error instanceof Error ? error.message : String((error as { detail?: unknown }).detail ?? '')
     const match = CODED_ERROR_RE.exec(rawMsg)
+    if (match && match[1]) {
+      return { code: match[1], detail: match[2] ?? '' }
+    }
     return { code: rawCode, detail: match ? (match[2] ?? '') : rawMsg }
   }
   const message = error instanceof Error ? error.message : String(error ?? '')
@@ -441,6 +485,8 @@ export interface UsageSnapshot {
   todayTokens: number | null
   /** Present for subscription-quota gateways (`gateway === 'xai'`). */
   subscription?: GrokSubscriptionUsageView | null
+  /** Present for built-in coding-plan gateways (`gateway === 'qwen' | 'zai' | 'minimax'`). */
+  planUsage?: Record<string, unknown> | null
   error?: { code: string; detail: string }
 }
 
@@ -492,7 +538,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function strictCodec(typeSymbol: string, parse: (value: unknown) => unknown): TypertCodec {
   const schema: TypertSchema = { parse }
-  return { mode: 'strict', typeSymbol, create: () => schema }
+  return { mode: 'strict', typeSymbol, create: () => schema, decode: parse }
 }
 
 export function parseGroupRequest(value: unknown): GroupRequest {

@@ -2,7 +2,7 @@
  * 工具参数签名渲染、参数预检与暴露预算规划（纯函数，无 IO）。
  */
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
-import { sanitizeToolSchema } from './tool-schema.js'
+import { sanitizeToolParameters, sanitizeToolSchema } from './tool-schema.js'
 
 export interface ToolArgumentIssues {
   missing: string[]
@@ -17,6 +17,22 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined
+}
+
+function normalizedParameters(parameters: ToolSchema['parameters']): Record<string, unknown> | undefined {
+  const raw = asRecord(parameters)
+  if (!raw) return undefined
+  if (
+    '$ref' in raw
+    || 'allOf' in raw
+    || 'oneOf' in raw
+    || 'anyOf' in raw
+    || '$defs' in raw
+    || 'definitions' in raw
+  ) {
+    return asRecord(sanitizeToolParameters(parameters))
+  }
+  return raw
 }
 
 function requiredKeys(parameters: unknown): string[] {
@@ -110,7 +126,7 @@ function renderType(schema: unknown, depth = 0): string {
 }
 
 export function renderToolSignature(tool: ToolSchema): string {
-  const parameters = asRecord(tool.parameters)
+  const parameters = normalizedParameters(tool.parameters)
   const properties = asRecord(parameters?.properties) ?? {}
   const required = new Set(requiredKeys(parameters))
   const names = Object.keys(properties)
@@ -151,8 +167,9 @@ export function renderToolSignatures(
 
 export function inspectToolArguments(tool: Pick<ToolSchema, 'parameters'>, args: unknown): ToolArgumentIssues {
   const input = asRecord(args) ?? {}
-  const properties = asRecord(asRecord(tool.parameters)?.properties)
-  const missing = requiredKeys(tool.parameters).filter((key) => !Object.hasOwn(input, key) || input[key] === undefined)
+  const normalized = normalizedParameters(tool.parameters)
+  const properties = asRecord(normalized?.properties)
+  const missing = requiredKeys(normalized).filter((key) => !Object.hasOwn(input, key) || input[key] === undefined)
   const unknown = properties ? Object.keys(input).filter((key) => !Object.hasOwn(properties, key)) : []
   return { missing: [...new Set(missing)], unknown }
 }
@@ -391,7 +408,7 @@ export function formatFullToolSchema(tool: ToolSchema): string {
 
 /** 为缺参报错提取缺失字段的原始约束与说明，避免模型反复盲猜。 */
 export function formatMissingParameterHints(tool: ToolSchema, missing: readonly string[]): string {
-  const properties = asRecord(asRecord(tool.parameters)?.properties)
+  const properties = asRecord(normalizedParameters(tool.parameters)?.properties)
   if (!properties) return ''
   const hints: string[] = []
   for (const key of missing) {
@@ -465,10 +482,7 @@ export function planExposedTools(
 
   if (
     !canUseRouter
-    || (forcedRoutedIndices.size === 0 && (
-      (firstEst <= hardBudget && firstTokens <= hardTokens)
-      || sanitized.length <= 2
-    ))
+    || (forcedRoutedIndices.size === 0 && firstEst <= hardBudget && firstTokens <= hardTokens)
   ) {
     return {
       exposed: firstPass.tools,
@@ -494,13 +508,23 @@ export function planExposedTools(
     runningEst -= (sizeByIndex[idx] ?? 0) + overhead
   }
   // 预留路由工具自身的估算字节（含 agy 注入开销）
-  const routerReserveBytes = 520 + overhead
+  const routerReserveBytes = 1_200 + overhead
   const minDirectKeep = Math.min(8, Math.max(0, sanitized.length - forcedRoutedIndices.size - 1))
 
-  if (runningEst + routerReserveBytes > hardBudget || (forcedRoutedIndices.size === 0 && (firstEst > hardBudget || firstTokens > hardTokens))) {
+  if (runningEst + routerReserveBytes > hardBudget || firstEst > hardBudget || firstTokens > hardTokens) {
     for (const candidate of candidates) {
-      if (runningEst + routerReserveBytes <= safeBudget) break
-      if (sanitized.length - routedIndices.size <= minDirectKeep) break
+      const remainingCount = sanitized.length - routedIndices.size
+      const currentTokens = firstTokens > hardTokens
+        ? estimatedAgyTokensFor(
+            firstPass.tools.filter((_, idx) => !routedIndices.has(idx)),
+            overhead,
+          ) + Math.ceil(routerReserveBytes / 3.5)
+        : 0
+      const withinHard = runningEst + routerReserveBytes <= hardBudget && currentTokens <= hardTokens
+      const withinSafe = runningEst + routerReserveBytes <= safeBudget && currentTokens <= hardTokens
+      if (withinSafe) break
+      if (remainingCount <= minDirectKeep && withinHard) break
+      if (remainingCount <= 1 && withinHard) break
       routedIndices.add(candidate.index)
       runningEst -= candidate.bytes + overhead
     }
@@ -528,7 +552,8 @@ export function planExposedTools(
   const routerTool = buildRouterToolSchema(routedNames)
   const routerCost = serializedToolBytes(routerTool) + overhead
   // 溢出工具移走后，为留下的直出核心工具在剩余预算内重新跑二分水位（尽量恢复可读描述与契约说明）
-  const directBudget = Math.max(MCP_TOOLS_MIN_BUDGET_BYTES, safeBudget - routerCost)
+  const maxDirectBudget = Math.max(0, hardBudget - routerCost)
+  const directBudget = Math.min(maxDirectBudget, Math.max(MCP_TOOLS_MIN_BUDGET_BYTES, safeBudget - routerCost))
   const directPass = compactToBudget(directRaw, directBudget, overhead)
   const exposed = [...directPass.tools, routerTool]
   const exposedBytes = serializedToolsBytes(exposed)

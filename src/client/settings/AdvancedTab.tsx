@@ -190,7 +190,9 @@ export function AdvancedTab({
   const [storageBusy, setStorageBusy] = React.useState<'idle' | 'loading' | StorageMaintenanceAction>('idle')
   const aliveRef = React.useRef(true)
   const storageReqRef = React.useRef(0)
-  const storageLoadedRef = React.useRef(false)
+  const storageStaleRef = React.useRef(true)
+  const activeRef = React.useRef(active)
+  activeRef.current = active
 
   React.useEffect(() => {
     aliveRef.current = true
@@ -246,17 +248,27 @@ export function AdvancedTab({
 
   React.useEffect(() => {
     if (!api?.agyGetStorageStats || !active) return undefined
-    if (!storageLoadedRef.current) {
-      storageLoadedRef.current = true
+    if (storageStaleRef.current) {
+      storageStaleRef.current = false
       void loadStorage()
     }
+    return undefined
+  }, [api, active, loadStorage])
+
+  React.useEffect(() => {
+    if (!api?.agyGetStorageStats) return undefined
     const off = api.agySubscribeAccountChanged?.(() => {
-      void loadStorage()
+      if (activeRef.current) {
+        storageStaleRef.current = false
+        void loadStorage()
+      } else {
+        storageStaleRef.current = true
+      }
     })
     return () => {
       off?.()
     }
-  }, [api, active, loadStorage])
+  }, [api, loadStorage])
 
   const updateAgy = (patch: Partial<AntigravityAdvancedDraft>) => {
     onChange({

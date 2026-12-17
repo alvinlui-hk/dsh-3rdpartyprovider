@@ -77,11 +77,15 @@ export function clampPercent(value: unknown): number | undefined {
   return clamped < 10 ? Math.round(clamped * 10) / 10 : Math.round(clamped)
 }
 
-/** Interpret a value that may be a 0–1 fraction or a 0–100 percentage. */
+/**
+ * Interpret Qwen's 0–1 usage fraction (`per5HourPercentage` / `per1WeekPercentage` /
+ * `per1MonthPercentage`). Clamped directly to `[0, 1]` so >100% quota overruns (e.g. `1.02`)
+ * clamp to `1` (100% used) instead of being divided by 100 into ~1% used.
+ */
 function usageFraction(value: unknown): number | undefined {
   const numeric = finiteNumber(value)
   if (numeric === undefined || numeric < 0) return undefined
-  return Math.max(0, Math.min(1, numeric <= 1 ? numeric : numeric / 100))
+  return Math.max(0, Math.min(1, numeric))
 }
 
 function usedPercent(value: unknown): number | undefined {
@@ -104,6 +108,7 @@ export function redactPlanMessage(error: unknown): string {
     .replace(/xai-[A-Za-z0-9._-]{6,}/g, 'xai-REDACTED')
     .replace(/(Bearer\s+)\S+/gi, '$1REDACTED')
     .replace(/sec_token=[^&\s]+/gi, 'sec_token=REDACTED')
+    .replace(/login_qwencloud_ticket=[^;\s&]+/gi, 'login_qwencloud_ticket=REDACTED')
     .slice(0, 180)
 }
 
@@ -471,6 +476,8 @@ export function parseMinimax(json: unknown, isCn = false): MinimaxPlanUsage {
   const weeklyRemaining = finiteNumber(general.current_weekly_remaining_percent)
   const totalCount = finiteNumber(general.current_interval_total_count)
   const weekTotalCount = finiteNumber(general.current_weekly_total_count)
+  const rawIntervalUsage = finiteNumber(general.current_interval_usage_count)
+  const rawWeeklyUsage = finiteNumber(general.current_weekly_usage_count)
 
   // MiniMax quirk: `current_interval_usage_count` commonly holds the REMAINING count, not the used
   // count. When a remaining percent is present, derive the used count from it for consistency.
@@ -481,13 +488,13 @@ export function parseMinimax(json: unknown, isCn = false): MinimaxPlanUsage {
   const sessionUsed =
     usedFromPercent(totalCount, intervalRemaining)
     ?? (totalCount !== undefined && totalCount > 0
-      ? Math.max(0, totalCount - (finiteNumber(general.current_interval_usage_count) ?? 0))
-      : finiteNumber(general.current_interval_usage_count))
+      ? (rawIntervalUsage !== undefined ? Math.max(0, totalCount - rawIntervalUsage) : undefined)
+      : rawIntervalUsage)
   const weekUsed =
     usedFromPercent(weekTotalCount, weeklyRemaining)
     ?? (weekTotalCount !== undefined && weekTotalCount > 0
-      ? Math.max(0, weekTotalCount - (finiteNumber(general.current_weekly_usage_count) ?? 0))
-      : finiteNumber(general.current_weekly_usage_count))
+      ? (rawWeeklyUsage !== undefined ? Math.max(0, weekTotalCount - rawWeeklyUsage) : undefined)
+      : rawWeeklyUsage)
 
   const explicitPlan = normalizeMinimaxPlanName(
     data?.current_subscribe_title ?? data?.plan_name ?? data?.plan ?? data?.current_plan_title ?? data?.combo_title
@@ -496,15 +503,27 @@ export function parseMinimax(json: unknown, isCn = false): MinimaxPlanUsage {
   const tier = inferMinimaxTier(totalCount, isCn)
   const hasSession = totalCount !== undefined && totalCount > 0
   const hasWeek = weekTotalCount !== undefined && weekTotalCount > 0
+  const derivedSessionPct =
+    intervalRemaining !== undefined
+      ? clampPercent(100 - intervalRemaining)
+      : hasSession && sessionUsed !== undefined
+        ? clampPercent((sessionUsed / totalCount!) * 100)
+        : undefined
+  const derivedWeekPct =
+    weeklyRemaining !== undefined
+      ? clampPercent(100 - weeklyRemaining)
+      : hasWeek && weekUsed !== undefined
+        ? clampPercent((weekUsed / weekTotalCount!) * 100)
+        : undefined
   return {
     plan: explicitPlan ?? (tier ? `Coding Plan ${tier}` : 'Coding Plan'),
     ...(tier ? { tier } : {}),
     region: isCn ? 'CN' : 'GLOBAL',
-    ...(intervalRemaining !== undefined ? { sessionPercent: clampPercent(100 - intervalRemaining)! } : {}),
+    ...(derivedSessionPct !== undefined ? { sessionPercent: derivedSessionPct } : {}),
     ...(resetIso(general.end_time) !== undefined ? { sessionResetAt: resetIso(general.end_time)! } : {}),
     ...(hasSession ? { sessionTotal: totalCount! } : {}),
     ...(hasSession && sessionUsed !== undefined ? { sessionUsed } : {}),
-    ...(weeklyRemaining !== undefined ? { weekPercent: clampPercent(100 - weeklyRemaining)! } : {}),
+    ...(derivedWeekPct !== undefined ? { weekPercent: derivedWeekPct } : {}),
     ...(resetIso(general.weekly_end_time) !== undefined ? { weekResetAt: resetIso(general.weekly_end_time)! } : {}),
     ...(hasWeek ? { weekTotal: weekTotalCount! } : {}),
     ...(hasWeek && weekUsed !== undefined ? { weekUsed } : {}),

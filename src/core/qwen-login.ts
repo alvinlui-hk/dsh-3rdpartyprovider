@@ -135,10 +135,13 @@ export async function waitForDebugger(
   port: number,
   signal: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  checkSpawnError?: () => Error | undefined,
 ): Promise<string> {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
     if (signal.aborted) throw new StarapiError('PLAN_CANCELLED', 'cancelled')
+    const spawnErr = checkSpawnError?.()
+    if (spawnErr) throw spawnErr
     try {
       const response = await fetchImpl(`http://127.0.0.1:${port}/json/version`, {
         signal: AbortSignal.timeout(1000),
@@ -231,9 +234,11 @@ export async function openQwenLogin(options: QwenLoginOptions): Promise<string> 
   const onOuterAbort = () => browserLife.abort()
   options.signal.addEventListener('abort', onOuterAbort, { once: true })
   const lifetime = setTimeout(() => browserLife.abort(), QWEN_LOGIN_TIMEOUT_MS)
+  let handle: ReturnType<SubprocessRuntime['spawn']> | undefined
+  let earlyExitError: Error | undefined
 
   try {
-    options.subprocess.spawn({
+    handle = options.subprocess.spawn({
       argv: [
         browser,
         `--user-data-dir=${profileDir}`,
@@ -251,11 +256,29 @@ export async function openQwenLogin(options: QwenLoginOptions): Promise<string> 
       graceMs: 3_000,
       signal: browserLife.signal,
     })
+    if (handle && typeof (handle as { done?: Promise<unknown> }).done?.then === 'function') {
+      void (handle as { done: Promise<unknown> }).done.then(
+        () => {
+          if (!browserLife.signal.aborted && !options.signal.aborted) {
+            earlyExitError = new StarapiError('PLAN_BROWSER_FAILED', 'sign-in browser window was closed')
+          }
+        },
+        (err: unknown) => {
+          if (!browserLife.signal.aborted && !options.signal.aborted) {
+            earlyExitError = new StarapiError(
+              'PLAN_BROWSER_FAILED',
+              err instanceof Error ? err.message : String(err),
+            )
+          }
+        },
+      )
+    }
 
-    const wsUrl = await waitForDebugger(port, options.signal, fetchImpl)
+    const wsUrl = await waitForDebugger(port, options.signal, fetchImpl, () => earlyExitError)
     const deadline = Date.now() + QWEN_LOGIN_TIMEOUT_MS
     while (Date.now() < deadline) {
       if (options.signal.aborted) throw new StarapiError('PLAN_CANCELLED', 'cancelled')
+      if (earlyExitError) throw earlyExitError
       const cookies = await readDebuggerCookies(wsUrl, options.signal, options.makeSocket)
       if (hasQwenTicket(cookies)) {
         const header = cookieHeaderFromList(cookies)
@@ -268,5 +291,10 @@ export async function openQwenLogin(options: QwenLoginOptions): Promise<string> 
     clearTimeout(lifetime)
     options.signal.removeEventListener('abort', onOuterAbort)
     browserLife.abort()
+    if (handle && typeof (handle as { waitForExit?: (sig?: AbortSignal) => Promise<unknown> }).waitForExit === 'function') {
+      await (handle as { waitForExit: (sig?: AbortSignal) => Promise<unknown> })
+        .waitForExit(AbortSignal.timeout(4_000))
+        .catch(() => undefined)
+    }
   }
 }

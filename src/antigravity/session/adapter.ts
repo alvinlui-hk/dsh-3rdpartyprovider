@@ -12,22 +12,37 @@
  * - 空闲超时后回收进程，后续对话通过 `SessionCoordinator` 自动 `session/resume` 接回。
  */
 import { randomUUID } from 'node:crypto'
-import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import {
+  EMPTY_RESPONSE_CODE,
+  IMAGE_OFFLOAD_REQUIRED_CODE,
+  LlmAdapter,
+  LlmError,
+  offloadedImageText,
+  resolveRetryPolicy,
+} from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock,
   GenerateOptions,
+  ImageAttachmentAccess,
+  ImageBlock,
+  LlmImageRequestPricing,
   LlmModelInfo,
   LlmProviderInfo,
   LlmResolvedModelInfo,
   PreparedAdapterCall,
   RequestMessage,
+  ResolvedRetryPolicy,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
+import type { ImageAttachmentRef, ImageRequestTarget } from '@deepseek-ai/dsh-attachment'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface LlmRequestPurposeMap {
     'session-title': true
     compaction: true
+    'quick-test': true
   }
 }
 import type { AnyRequest, McpServer as AcpMcpServer, RequestPermissionRequest, SessionConfigOption, SessionNotification } from '@agentclientprotocol/sdk'
@@ -113,6 +128,7 @@ export interface AntigravityAdapterOptions {
     bridgeParkSettleMs?: number
   }
   readImage?: ImageReader
+  resolveImageAccess?: (ref: ImageAttachmentRef) => ImageAttachmentAccess | undefined
   canReadImages?: () => boolean
   log?: AdapterLog
 }
@@ -155,6 +171,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   readonly #locks = new Map<string, Promise<void>>()
   /** 按 ACP sessionId 跟踪等待取消确认的回合，阻止下一轮抢在 agent 确认前发新 prompt。 */
   readonly #pendingCancels = new Map<string, PendingCancel>()
+  /** 按 ACP sessionId 跟踪 `releaseConversation` 等待取消落定与 `session/close` 完成的异步收尾。 */
+  readonly #pendingReleases = new Map<string, Promise<void>>()
   /** 按链路统计正在运行的流数量，精确告知 AcpRuntimeManager 某条链路是否繁忙。 */
   readonly #streamsByLink = new Map<AgentLink, number>()
   /** 按 ACP sessionId 维护跨 Turn 上下文前缀水位与历史 OTel executionId（防晚到 span 串台）。 */
@@ -173,7 +191,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     super()
     this.#options = options
     this.#catalog = options.catalog
-    this.#cwd = options.cwd ?? process.cwd()
+    this.#cwd = options.cwd ?? resolveDefaultCwd()
     this.#bridge = new McpToolBridge({
       onToolsListed: (diag) => {
         if (diag.compacted || diag.routedTools > 0) {
@@ -197,7 +215,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     }
   }
 
-  get busy(): boolean { return this.#activeStreams > 0 || this.#turnsBySession.size > 0 || this.#pendingCancels.size > 0 }
+  get busy(): boolean {
+    return (
+      this.#activeStreams > 0
+      || this.#turnsBySession.size > 0
+      || this.#pendingCancels.size > 0
+      || this.#pendingReleases.size > 0
+    )
+  }
 
   /** 确保本地 loopback 桥已监听并返回 OTel `/v1/traces` 接收配置（供启动 `agy acp` 注入环境变量）。 */
   async ensureOtelConfig(): Promise<OtelBridgeConfig | undefined> {
@@ -222,12 +247,47 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     return { id: provider, name: 'Antigravity (ACP)' }
   }
 
+  override providerRetryPolicy(_provider: string): ResolvedRetryPolicy {
+    return AGY_RETRY_POLICY
+  }
+
+  override imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget {
+    const maxDim = Math.max(1, image.width, image.height)
+    const scale = Math.min(1, AGY_IMAGE_MAX_DIMENSION / maxDim)
+    return {
+      width: Math.max(1, Math.round(image.width * scale)),
+      height: Math.max(1, Math.round(image.height * scale)),
+      maxImageBytes: AGY_MAX_SINGLE_IMAGE_BYTES,
+      imageTargetBytes: AGY_TARGET_SINGLE_IMAGE_BYTES,
+    }
+  }
+
+  override imageRequestPricing(provider: string, model: string): LlmImageRequestPricing {
+    return {
+      priceImages: (images: readonly ImageBlock[]) =>
+        images.map((block) => {
+          if (block.offloaded === true) {
+            return {
+              visualTokens: 0,
+              text: offloadedImageText(block.attachment, this.#options.resolveImageAccess?.(block.attachment)),
+            }
+          }
+          const target = this.imageRequestTarget(provider, model, block.attachment)
+          return {
+            visualTokens: estimateVisualTokensForModel(model, target.width, target.height),
+            text: '',
+          }
+        }),
+    }
+  }
+
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     return this.#catalog.listVisibleModels(provider)
   }
 
-  override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-    return this.#catalog.resolveModel(provider, model)
+  override async resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    throwIfAborted(signal)
+    return withAbort(this.#catalog.resolveModel(provider, model, signal), signal, '解析 Antigravity 模型元数据已取消')
   }
 
   override async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
@@ -237,7 +297,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       this.#notifyIdleIfUnused(link)
       this.#scheduleIdleTimer()
     }
-    const resolved = await this.resolveModel(provider, model)
+    const resolved = await this.resolveModel(provider, model, signal)
     return {
       model: resolved,
       stream: (options: GenerateOptions) => this.stream(options),
@@ -319,12 +379,81 @@ export class AntigravityAcpAdapter extends LlmAdapter {
    * 重新打开或重启后通过 `session/resume` 接回；仅当显式传入 `deletePersisted: true` 时才删磁盘映射。
    */
   releaseConversation(dshSessionId: string, options?: { deletePersisted?: boolean }): void {
+    if (this.#disposed) return
     const key = `${dshSessionId}::chat`
-    const live = this.#coordinator.drop(key, options?.deletePersisted === true)
+    const deletePersisted = options?.deletePersisted === true
+    const active = this.#turnsByKey.get(key)
+    if (active && !active.turn.terminated && !active.turn.promptSettled) {
+      active.turn.abort('DSH 会话已卸载，取消未完成回合')
+      this.#cleanupActive(key, active)
+    }
+    const liveBeforeDrop = this.#coordinator.getLive(key)
+    const pendingCancel = liveBeforeDrop ? this.#pendingCancels.get(liveBeforeDrop.sessionId) : undefined
+    if (
+      liveBeforeDrop
+      && !deletePersisted
+      && !pendingCancel
+      && (liveBeforeDrop.cancelled || liveBeforeDrop.inFlight)
+    ) {
+      delete liveBeforeDrop.inFlight
+      liveBeforeDrop.cancelled = true
+      this.#coordinator.persist(liveBeforeDrop)
+    }
+    const live = this.#coordinator.drop(key, deletePersisted)
     this.#bridge.releaseScope(key)
     if (live) {
-      void this.#closeSessionQuietly(live.link, live.sessionId)
+      if (pendingCancel) {
+        const settledTemplate: LiveSession = {
+          ...live,
+          cancelled: true,
+        }
+        delete settledTemplate.inFlight
+        const releaseDone = pendingCancel.promise
+          .then(async () => {
+            if (!this.#disposed && !deletePersisted && pendingCancel.turn.promptResponded) {
+              await this.#coordinator.finalizeReleasedCancel(key, live.sessionId, settledTemplate)
+            }
+          })
+          .finally(async () => {
+            try {
+              if (
+                !this.#turnsBySession.has(live.sessionId)
+                && !this.#coordinator.findBySessionId(live.sessionId)
+              ) {
+                await this.#closeSessionQuietly(live.link, live.sessionId)
+              }
+            } finally {
+              if (this.#pendingReleases.get(live.sessionId) === releaseDone) {
+                this.#pendingReleases.delete(live.sessionId)
+              }
+              this.#scheduleIdleTimer()
+            }
+          })
+        this.#pendingReleases.set(live.sessionId, releaseDone)
+      } else {
+        void this.#closeSessionQuietly(live.link, live.sessionId)
+      }
     }
+    this.#scheduleIdleTimer()
+  }
+
+  /**
+   * 当宿主代理回合在工具执行或审批等待阶段提前停止并进入 `idle` / `disposed` 时，
+   * 清理仍挂起等待工具回喂的 `ActiveConversation`，释放 `busy` 状态与空闲进程回收计时器。
+   */
+  cancelParkedConversation(
+    dshSessionId: string,
+    reason = 'DSH 回合已空闲或中止，清理挂起的工具等待',
+  ): boolean {
+    if (this.#disposed) return false
+    const key = `${dshSessionId}::chat`
+    if (this.#locks.has(key)) return false
+    const active = this.#turnsByKey.get(key)
+    if (!active || active.turn.terminated || active.turn.promptSettled) return false
+    active.turn.abort(reason)
+    this.#cleanupActive(key, active)
+    this.#scheduleIdleTimer()
+    return true
   }
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -378,6 +507,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       if (pending.timer) clearTimeout(pending.timer)
     }
     this.#pendingCancels.clear()
+    this.#pendingReleases.clear()
     for (const active of [...this.#turnsBySession.values()]) {
       active.turn.abort('adapter 已卸载')
       active.unsubBridge()
@@ -420,7 +550,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const account = this.#options.resolveAccount?.()
     const chatKey = reusableSessionKey(options)
     const bridgeOwner = chatKey ?? lockKey
-    const tools = options.tools ?? []
+    const isAuxiliary = options.purpose !== undefined
+    const tools = isAuxiliary ? [] : (options.tools ?? [])
     const priorHistory = options.purpose === undefined && hasPriorConversation(options.messages)
     const priorProviderHistory = options.purpose === undefined && hasPriorProviderConversation(options.messages, options.provider)
     const isSeededSession = options.purpose === undefined && options.sessionId !== undefined
@@ -435,13 +566,20 @@ export class AntigravityAcpAdapter extends LlmAdapter {
 
     // 若该对话上一轮刚取消且 agent 尚未确认停止，先等宽限期收尾，
     // 绝不抢在确认前向同一 sessionId 发新 prompt（实测 agent 会直接拒成 wait for it to finish）。
-    if (chatKey !== undefined) {
-      const existingLive = this.#coordinator.getLive(chatKey)
-      const pendingCancel = existingLive ? this.#pendingCancels.get(existingLive.sessionId) : undefined
+    const waitPendingSessionSettle = async (targetKey: string): Promise<void> => {
+      const targetSessionId = await this.#coordinator.peekSessionId(targetKey)
+      if (!targetSessionId) return
+      const pendingCancel = this.#pendingCancels.get(targetSessionId)
       if (pendingCancel) {
         await withAbort(pendingCancel.promise, options.signal, 'Antigravity ACP 请求在等待上轮取消确认时被取消')
       }
+      const pendingRelease = this.#pendingReleases.get(targetSessionId)
+      if (pendingRelease) {
+        await withAbort(pendingRelease, options.signal, 'Antigravity ACP 请求在等待上轮会话释放时被取消')
+      }
     }
+    if (chatKey !== undefined) await waitPendingSessionSettle(chatKey)
+    if (parentKey !== undefined) await waitPendingSessionSettle(parentKey)
 
     let live: LiveSession | undefined
     let reused = false
@@ -614,15 +752,30 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       onUsageUpdate: (size) => {
         if (typeof size === 'number' && size > 0) this.#catalog.noteContextWindow(options.model, size)
       },
-      onPromptSettled: (settledTurn, response) => {
+      onPromptSettled: (settledTurn, response, error) => {
         this.#resolvePendingCancel(settledTurn)
+        const own = this.#coordinator.findBySessionId(settledTurn.sessionId)
+        if (own) delete own.inFlight
         if (response) {
-          const own = this.#coordinator.findBySessionId(settledTurn.sessionId)
           if (own?.cancelled) this.#coordinator.persist(own)
-        } else if (settledTurn.terminated && (link.closed || !this.isLinkBusy(link))) {
-          void this.#recycleLinkQuietly(link)
+        } else {
+          if (own) {
+            this.#coordinator.drop(own.key, isResourceNotFoundError(error), { allowFreshRetry: true })
+          } else if (chatKey !== undefined && isResourceNotFoundError(error)) {
+            void this.#coordinator.finalizeReleasedCancel(chatKey, settledTurn.sessionId, {} as LiveSession, {
+              deleteIfMissingOnPeer: true,
+            })
+          }
+          if (settledTurn.terminated) {
+            if (!link.closed && this.#hasOtherActiveTurnsOnLink(link, settledTurn.sessionId)) {
+              void this.#closeSessionQuietly(link, settledTurn.sessionId)
+            } else if (link.closed || !this.isLinkBusy(link)) {
+              void this.#recycleLinkQuietly(link)
+            }
+          }
         }
         this.#notifyIdleIfUnused(link)
+        this.#scheduleIdleTimer()
       },
       onTerminate: (reason, info) => {
         if (isModelNotFoundErrorText(reason)) {
@@ -687,14 +840,19 @@ export class AntigravityAcpAdapter extends LlmAdapter {
 
     let promptContent: PromptContent
     try {
-      const imageOpts = this.#imageOptions(options.signal)
+      const imageOpts = this.#imageOptions(options)
       if (reused && live) {
-        const delta = incrementalMessages(options.messages, deltaStartIndex ?? live.sentCount, { skipToolResults: live.cancelled === true })
-        promptContent = await buildDeltaPrompt(delta, imageOpts)
+        const delta = incrementalMessages(options.messages, deltaStartIndex ?? live.sentCount)
+        promptContent = await buildDeltaPrompt(delta, {
+          ...imageOpts,
+          fullMessages: options.messages,
+        })
       } else {
         const systemBlock = systemViaMeta ? undefined : options.system
         promptContent = await buildFullPrompt(systemBlock, options.messages, tools, {
           ...imageOpts,
+          fullMessages: options.messages,
+          includeToolPolicy: !isAuxiliary,
           onBudget: (report) => {
             this.#options.log?.warn(
               `antigravity-acp: 冷重放超出字节预算 ${report.originalBytes}B → ${report.finalBytes}B，`
@@ -704,11 +862,15 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         })
       }
     } catch (error) {
-      this.#bridge.invalidateScope(bridgeOwner, 'prompt 构造失败')
       this.#cleanupActive(lockKey, active)
       this.#releaseLinkStream(link)
-      void this.#closeSessionQuietly(link, sessionId)
-      if (chatKey !== undefined && live) this.#coordinator.drop(chatKey, !reused)
+      // 复用/恢复/分叉的会话尚未发出 `session/prompt`：若构造阶段抛出 `IMAGE_OFFLOAD_REQUIRED` 或被取消，
+      // 保持已有暖会话与 MCP 桥连接完好，供 DSH 落盘大图后毫秒级无缝重试。仅新建的空会话才需回收。
+      if (!reused) {
+        this.#bridge.invalidateScope(bridgeOwner, 'prompt 构造失败')
+        void this.#closeSessionQuietly(link, sessionId)
+        if (chatKey !== undefined && live) this.#coordinator.drop(chatKey, true)
+      }
       throw error
     }
 
@@ -773,9 +935,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     const { turn, link } = active
     this.#retainLinkStream(link)
     let failed = false
+    let resumed = false
     try {
       this.#bridge.publishTools(options.tools ?? [], turn.bridgeOwner)
-      const imageOpts = this.#imageOptions(options.signal)
+      const imageOpts = this.#imageOptions(options)
       const results: BridgeToolResult[] = []
       for (const message of tail) {
         if (message.role !== 'tool') continue
@@ -809,8 +972,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         }
       }
 
+      resumed = true
       turn.resume(options.signal)
-      await turn.deliverToolResults(results)
+      if (!turn.terminated) {
+        await turn.deliverToolResults(results)
+      }
 
       const chatKey = reusableSessionKey(options)
       const live = chatKey ? this.#coordinator.getLive(chatKey) : undefined
@@ -839,6 +1005,11 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         yield chunk
       }
     } catch (error) {
+      // 工具结果含超预算大图触发 `IMAGE_OFFLOAD_REQUIRED` 时，尚未调用 `turn.resume` / `deliverToolResults`；
+      // 必须保留停泊中的 `ActiveConversation`，让 DSH 落盘大图后的立即重试把结果送回同一个挂起回合。
+      if (!resumed && error instanceof LlmError && error.code === IMAGE_OFFLOAD_REQUIRED_CODE) {
+        throw error
+      }
       failed = true
       if (!turn.terminated && !turn.promptSettled) {
         turn.abort('工具续轮失败，终止当前回合')
@@ -881,6 +1052,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       const promise = forceReclaim().finally(() => {
         if (this.#pendingCancels.get(sessionId)?.turn === turn) this.#pendingCancels.delete(sessionId)
         this.#notifyIdleIfUnused(link)
+        this.#scheduleIdleTimer()
       })
       this.#pendingCancels.set(sessionId, { turn, link, sessionId, promise, timer: undefined })
       return
@@ -895,6 +1067,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         if (timer) { clearTimeout(timer); timer = undefined }
         if (this.#pendingCancels.get(sessionId)?.turn === turn) this.#pendingCancels.delete(sessionId)
         this.#notifyIdleIfUnused(link)
+        this.#scheduleIdleTimer()
         resolve()
       }
       void turn.settled().then(done)
@@ -988,7 +1161,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     this.#observeLink(link)
     throwIfAborted(options.signal)
 
-    const tools = options.tools ?? []
+    const tools = options.purpose === undefined ? (options.tools ?? []) : []
     let bridgeBegun = false
     let sessionId: string | undefined
     try {
@@ -1033,7 +1206,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         sessionId,
         response: session,
         options,
-        authoritative: options.purpose === undefined,
+        authoritative: options.purpose === undefined && options.sessionId !== undefined,
       })
       return { link, sessionId, systemViaMeta, configOptions }
     } catch (error) {
@@ -1043,6 +1216,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       }
       if (bridgeBegun) this.#bridge.invalidateScope(bridgeOwner, '会话初始化失败')
       void this.#closeSessionQuietly(link, sessionId)
+      if (options.signal?.aborted) throwIfAborted(options.signal)
       if (
         missingModel
         && attempt === 0
@@ -1180,6 +1354,10 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   ): Promise<LiveSession | undefined> {
     const link = await this.#options.getLink(this.#handlers, options.signal)
     this.#observeLink(link)
+    if (typeof link.supportsForkSession !== 'function' || !link.supportsForkSession()) {
+      this.#options.log?.info('antigravity-acp: ACP 服务端未声明 session/fork 能力，将回退到新会话冷重放')
+      return undefined
+    }
 
     const tools = options.tools ?? []
     let bridgeBegun = false
@@ -1260,6 +1438,19 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       }
       if (isResourceNotFoundError(error)) {
         this.#options.log?.warn('antigravity-acp: session/fork 父 ACP 会话已不存在（-32002），将回退到新会话冷重放')
+        return undefined
+      }
+      if (
+        error instanceof AgentLinkError
+        && (
+          error.code === AGY_LINK_ERROR.AGENT_REFUSED
+          || (
+            error.code === AGY_LINK_ERROR.UNSUPPORTED_CAPABILITY
+            && (typeof link.supportsForkSession !== 'function' || !link.supportsForkSession())
+          )
+        )
+      ) {
+        this.#options.log?.warn(`antigravity-acp: session/fork 不可用或被拒绝（${error.message}），将回退到新会话冷重放`)
         return undefined
       }
       if (error instanceof AgentLinkError && error.code === AGY_LINK_ERROR.UNSUPPORTED_CAPABILITY) {
@@ -1385,11 +1576,14 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     if (!this.isLinkBusy(link)) this.#options.onLinkIdle?.(link)
   }
 
-  #imageOptions(signal?: AbortSignal) {
+  #imageOptions(options: Pick<GenerateOptions, 'provider' | 'model' | 'signal'>) {
     return {
       readImage: this.#options.readImage,
+      resolveImageTarget: (ref: ImageAttachmentRef) =>
+        this.imageRequestTarget(options.provider, options.model, ref),
+      resolveImageAccess: this.#options.resolveImageAccess,
       supported: this.#catalog.imageSupported === true && (this.#options.canReadImages?.() ?? false),
-      signal,
+      signal: options.signal,
     }
   }
 
@@ -1461,6 +1655,50 @@ export class AntigravityAcpAdapter extends LlmAdapter {
 }
 
 const DEFAULT_MODEL_RECOVERY_COOLDOWN_MS = 60_000
+const AGY_IMAGE_MAX_DIMENSION = 2048
+const AGY_MAX_SINGLE_IMAGE_BYTES = 5 * 1024 * 1024
+const AGY_TARGET_SINGLE_IMAGE_BYTES = 2 * 1024 * 1024
+
+const AGY_RETRY_POLICY: ResolvedRetryPolicy = resolveRetryPolicy(
+  {
+    mode: 'normal',
+    retryableCodes: [
+      EMPTY_RESPONSE_CODE,
+      'INVALID_TOOL_ARGUMENTS',
+      'RATE_LIMIT',
+      'SERVER',
+      'TIMEOUT',
+      'TRANSPORT',
+      AGY_TURN_ERROR.EMPTY_RESPONSE,
+      AGY_LINK_ERROR.LINK_CLOSED,
+      AGY_LINK_ERROR.REQUEST_TIMEOUT,
+      AGY_LINK_ERROR.HANDSHAKE_TIMEOUT,
+    ],
+  },
+  'antigravity-acp.retryPolicy',
+)
+
+function estimateVisualTokensForModel(model: string, width: number, height: number): number {
+  const w = Math.max(1, width)
+  const h = Math.max(1, height)
+  if (/claude/i.test(model)) {
+    return Math.max(85, Math.ceil((w * h) / 750))
+  }
+  if (w <= 384 && h <= 384) return 258
+  const tilesX = Math.max(1, Math.ceil(w / 768))
+  const tilesY = Math.max(1, Math.ceil(h / 768))
+  return 258 * tilesX * tilesY
+}
+
+function resolveDefaultCwd(): string {
+  try {
+    const current = process.cwd()
+    if (current && current !== '/' && existsSync(current)) return current
+  } catch {
+    // 工作目录已删除时回退至 homedir()
+  }
+  return homedir()
+}
 
 function isModelMissingFromConfigOptions(
   configOptions: readonly SessionConfigOption[] | null | undefined,
@@ -1535,6 +1773,7 @@ export function classifyTurnOutcome(
 
 function purposeTimeoutMs(purpose: string | undefined, fallback: number): number {
   if (purpose === 'session-title') return Math.min(fallback, 90_000)
+  if (purpose === 'quick-test') return Math.min(fallback, 120_000)
   if (purpose === 'compaction') return Math.min(fallback, 600_000)
   return fallback
 }

@@ -65,6 +65,8 @@ export interface LiveSession {
   consecutiveErrors?: number
   /** 最近一次观测到的上下文前缀 token 水位（落盘至 sessions.json 供跨进程 resume/fork 延续缓存基线）。 */
   lastContextTokens?: number
+  /** 仅内存态 + 磁盘态：当前是否有尚未 settle 的 `session/prompt`，为 true 时禁止并发子会话直接 `session/fork`。 */
+  inFlight?: boolean
 }
 
 /** 磁盘落盘的 `lastContextTokens` 仅在该热缓存时间窗内视为有效（超出则按冷启动保守估计）。 */
@@ -580,6 +582,8 @@ export class SessionCoordinator {
    * 又保留「该会话确实存在过且是在途中断」的证据，下一轮可安全 `reset-fresh` 而不是误报无映射。
    */
   async markInFlightBeforePrompt(live: LiveSession): Promise<void> {
+    delete live.cancelled
+    live.inFlight = true
     if (!this.#store) return
     this.#store.set(live.key, {
       sessionId: live.sessionId,
@@ -600,10 +604,40 @@ export class SessionCoordinator {
       ...(live.lastContextTokens !== undefined && live.lastContextTokens > 0
         ? { lastContextTokens: live.lastContextTokens }
         : {}),
-      ...(live.cancelled === true ? { cancelled: true } : {}),
       inFlight: true,
     })
     await this.#store.flush()
+  }
+
+  /** 读取内存或持久化表中的 ACP sessionId（供 `#runNewRound` 在 `decide()` 之前等待挂起的取消与卸载收尾）。 */
+  async peekSessionId(key: string): Promise<string | undefined> {
+    const live = this.#live.get(key)
+    if (live) return live.sessionId
+    const entry = await this.#store?.get(key)
+    return entry?.sessionId
+  }
+
+  /**
+   * 仅当持久化表仍指向同一 `expectedSessionId` 且内存尚未建立新会话时回写快照：
+   * 供 `releaseConversation` 在 `pendingCancel` 正常结清后将磁盘 `inFlight: true` 翻为 `cancelled: true`，
+   * 或在 `-32002` 会话不存在时删除失效记录。
+   */
+  async finalizeReleasedCancel(
+    key: string,
+    expectedSessionId: string,
+    live: LiveSession,
+    options?: { deleteIfMissingOnPeer?: boolean },
+  ): Promise<void> {
+    if (!this.#store || this.#live.has(key)) return
+    const current = await this.#store.get(key)
+    if (!current || current.sessionId !== expectedSessionId) return
+    if (options?.deleteIfMissingOnPeer) {
+      this.#store.delete(key)
+      return
+    }
+    const entry = this.snapshotEntry(live)
+    if (!entry) return
+    this.#store.set(key, entry)
   }
 
   /** 回合完成、取消或干净失败后推进已发送游标并落盘；异常/不可复用失败时丢弃映射。 */
@@ -620,6 +654,7 @@ export class SessionCoordinator {
       return
     }
     if (this.#live.get(live.key) !== live) return
+    if (promptSettled) delete live.inFlight
     live.sentCount = options.messages.length
     live.sentHash = prefixHash(options.messages)
     live.coreSentCount = coreMessages(options.messages).length
@@ -641,7 +676,10 @@ export class SessionCoordinator {
     const live = this.findBySessionId(sessionId)
     if (!live) return
     live.cancelled = true
-    if (promptSettled) this.persist(live)
+    if (promptSettled) {
+      delete live.inFlight
+      this.persist(live)
+    }
   }
 
   persist(live: LiveSession): void {

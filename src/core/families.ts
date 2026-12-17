@@ -2,7 +2,12 @@
  * Relay group definitions, measured model fallbacks, availability/effort classifiers,
  * model-entry builders, and broken-profile repair detectors.
  */
-import { PLAN_SUPPORTED_MODELS, planSupports } from '../shared/rpc-contract.js'
+import {
+  isCatalogModelSupported,
+  isDedicatedPlanEndpoint,
+  PLAN_SUPPORTED_MODELS,
+  planSupports,
+} from '../shared/rpc-contract.js'
 import type { GatewayId, GroupId, ModelPricingView, ProviderId } from '../shared/rpc-contract.js'
 import type { ThirdPartyHostConfig } from '../settings.js'
 import { normalizeBaseURL, StarapiError } from './errors.js'
@@ -53,6 +58,7 @@ export const KNOWN_CODEX: Readonly<Record<string, KnownCodexSpec>> = {
   'gpt-6.1-terra': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
   'gpt-6.2-astra': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
   'gpt-6.2-sol': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.3-astra': { xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
 }
 
 /**
@@ -68,6 +74,7 @@ export const KNOWN_RC_CODEX: Readonly<Record<string, KnownRcCodexSpec>> = {
   'gpt-6.1-terra': { off: true, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
   'gpt-6.1-sol': { off: false, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
   'gpt-6-astra': { off: false, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
+  'gpt-6.3-astra': { off: false, xhigh: true, max: true, maxTokens: 128_000, contextWindow: 272_000 },
 }
 
 /** Listed by Codex endpoints but not chat models. */
@@ -517,8 +524,8 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
     managedBaseUrl: () => undefined,
     compat: undefined,
     defaultLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
-    isModel: (id) => !QWEN_NON_CHAT.test(id) && !CATALOG_ROUTER_IDS.has(id),
-    isListedNonChat: (id) => QWEN_NON_CHAT.test(id) || CATALOG_ROUTER_IDS.has(id),
+    isModel: (id) => !QWEN_NON_CHAT.test(id) && !CATALOG_ROUTER_IDS.has(id) && !QWEN_RETIRED.has(id),
+    isListedNonChat: (id) => QWEN_NON_CHAT.test(id) || CATALOG_ROUTER_IDS.has(id) || QWEN_RETIRED.has(id),
     probeKind: 'codex',
     entry: buildCodexEntry,
     repairReasons: catalogRepairReasons,
@@ -555,7 +562,7 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
     managedBaseUrl: () => undefined,
     compat: undefined,
     defaultLevels: ['low', 'medium', 'high'],
-    isModel: (id) => /^minimax-m/i.test(id) && !MINIMAX_NON_CHAT.test(id) && !MINIMAX_RETIRED.has(id),
+    isModel: (id) => /^(?:minimax-m|deepseek-)/i.test(id) && !MINIMAX_NON_CHAT.test(id) && !MINIMAX_RETIRED.has(id),
     isListedNonChat: (id) => MINIMAX_NON_CHAT.test(id) || MINIMAX_RETIRED.has(id),
     probeKind: 'codex',
     entry: buildCodexEntry,
@@ -564,7 +571,13 @@ export const FAMILIES: Readonly<Record<GroupId, FamilyDefinition>> = {
 }
 
 /** Image / video / audio / embedding models that share the Qwen route but cannot chat. */
-export const QWEN_NON_CHAT = /image|video|wan\d|tts|asr|realtime|audio|embed|rerank/i
+export const QWEN_NON_CHAT =
+  /image|video|wan\d|happyhorse|happywan|(?:^|[-_])(?:t2v|i2v|r2v|t2i|i2i)(?:$|[-_])|tts|asr|realtime|audio|embed|rerank/i
+/** Retired Qwen Token Plan preview IDs silently redirected to full-rate GA models. */
+export const QWEN_RETIRED: ReadonlySet<string> = new Set([
+  'qwen4-max-preview',
+  'qwen3.8-max-preview',
+])
 /** Z.ai non-chat families (image/video/embedding). */
 export const ZAI_NON_CHAT = /cogview|cogvideo|embedding|charGLM|emo/i
 /** MiniMax non-chat families. */
@@ -586,7 +599,7 @@ export const MINIMAX_RETIRED: ReadonlySet<string> = new Set([
   'M2-her',
 ])
 
-export { PLAN_SUPPORTED_MODELS, planSupports }
+export { isCatalogModelSupported, isDedicatedPlanEndpoint, PLAN_SUPPORTED_MODELS, planSupports }
 
 /**
  * Model capability specs (context, output cap, modalities, thinking levels) are resolved by
@@ -668,13 +681,22 @@ export function buildProviderProfile(
 }
 
 /** Resolve effective relay root URL for one family from live plugin config. */
-export function rootFor(family: FamilyDefinition, config?: ThirdPartyHostConfig): string {
+export function rootFor(
+  family: FamilyDefinition,
+  config?: ThirdPartyHostConfig,
+  profileBaseUrl?: string,
+): string {
   // Built-in catalog endpoints are authored by pi-ai and must keep their exact path.
   // `normalizeBaseURL` strips a trailing `/v1` (a relay convention), which would turn Qwen's
   // `…/compatible-mode/v1` into `…/compatible-mode` and make the model list 404.
   if (family.authKind === 'catalog-key') {
     const raw = config?.roots?.[family.id]
-    const chosen = typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : family.defaultRoot
+    const fromProfile = typeof profileBaseUrl === 'string' && profileBaseUrl.trim().length > 0
+      ? profileBaseUrl.trim()
+      : undefined
+    const chosen = typeof raw === 'string' && raw.trim().length > 0
+      ? raw.trim()
+      : (fromProfile ?? family.defaultRoot)
     let url: URL
     try {
       url = new URL(chosen)

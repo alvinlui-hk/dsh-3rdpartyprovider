@@ -2,7 +2,13 @@
  * 单个 ACP prompt 回合状态机：session/update → DSH StreamChunk、
  * MCP 工具 park 聚合、权限路由、用量对账与上游错误通告拦截。
  */
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import {
+  CONTEXT_WINDOW_EXCEEDED_CODE,
+  QUOTA_EXCEEDED_CODE,
+  ToolCallId,
+  isContextWindowExceededError,
+  isQuotaExceededError,
+} from '@deepseek-ai/dsh-llm'
 import type { LlmFailure, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type {
   ConfigOptionUpdate,
@@ -15,7 +21,7 @@ import type {
   SessionUpdate,
   StopReason,
 } from '@agentclientprotocol/sdk'
-import { isResourceNotFoundError } from '../protocol/agent-link.js'
+import { AgentLinkError, isResourceNotFoundError } from '../protocol/agent-link.js'
 import type { AgentLink, RequestTimerControl } from '../protocol/agent-link.js'
 import type { BridgeParkedCall, BridgeToolResult, McpToolBridge, OtelUsageSample } from '../bridge/mcp-bridge.js'
 import { BRIDGE_MCP_SERVER_NAME } from '../bridge/mcp-bridge.js'
@@ -64,7 +70,7 @@ export interface PromptTurnOptions {
   onConfigOptions?(options: readonly SessionConfigOption[]): void
   onUsageUpdate?(size: number | undefined, used: number | undefined): void
   onTerminate(reason: string, info?: { clean?: boolean; aborted?: boolean; resourceNotFound?: boolean }): void
-  onPromptSettled?(turn: PromptTurn, response?: PromptResponse): void
+  onPromptSettled?(turn: PromptTurn, response?: PromptResponse, error?: unknown): void
   onNativeRefusal?(info: { kind: 'permission' | 'request'; detail: string; count: number }): void
   onNativeAutoApproved?(info: { toolCallId?: string; toolName?: string; autoReview: AutoReviewDiagnostic }): void
   onPermissionDiagnostic?(diagnostic: PermissionDiagnostic): void
@@ -90,6 +96,7 @@ export class PromptTurn {
   #producerDone = false
   #roundEnded = false
   #promptSettled = false
+  #promptResponded = false
   #promptStarted = false
   #failure: LlmFailure | undefined
   #aborted = false
@@ -124,6 +131,7 @@ export class PromptTurn {
   }
 
   get promptSettled(): boolean { return this.#promptSettled }
+  get promptResponded(): boolean { return this.#promptResponded }
   get promptStarted(): boolean { return this.#promptStarted }
   get terminated(): boolean { return this.#terminated }
   get parkedCalls(): readonly BridgeParkedCall[] { return this.#parked }
@@ -224,6 +232,8 @@ export class PromptTurn {
     this.#producerDone = false
     this.#nextIndex = 0
     this.#open = undefined
+    this.#hasOutput = false
+    this.#nativeRefusals = 0
     // 将上一步出现过的工具调用 ID 归档，防止回喂工具结果后 agent 补发的 `tool_call_update(completed)`
     // 误把当前步的 `#stepToolCallSeen` 置位，导致本步伪正文上游错误漏检。
     for (const id of this.#stepToolCallIds) this.#priorStepToolCallIds.add(id)
@@ -354,24 +364,36 @@ export class PromptTurn {
       this.#markPromptSettled(response)
       this.#finishWith(response)
     } catch (error) {
-      this.#markPromptSettled()
+      this.#markPromptSettled(undefined, error)
       const resourceNotFound = isResourceNotFoundError(error)
+      const rawMessage = error instanceof Error ? error.message : String(error)
+      const rpcDetail = error instanceof AgentLinkError && error.jsonRpc?.message
+        ? `${rawMessage} ${error.jsonRpc.message}`
+        : rawMessage
+      if (!resourceNotFound && isAgyContextWindowExceeded(rpcDetail)) {
+        this.#fail({
+          code: CONTEXT_WINDOW_EXCEEDED_CODE,
+          message: rawMessage,
+        }, true, false)
+        return
+      }
       this.#fail({
         code: readErrorCode(error),
         message: resourceNotFound
           ? '远端 ACP 会话已不存在或被清理（-32002），请重试以新建会话继续'
-          : (error instanceof Error ? error.message : String(error)),
+          : rawMessage,
       }, false, resourceNotFound)
     }
   }
 
-  #markPromptSettled(response?: PromptResponse): void {
+  #markPromptSettled(response?: PromptResponse, error?: unknown): void {
     this.#promptSettled = true
+    if (response !== undefined) this.#promptResponded = true
     this.dispose()
     const waiters = this.#settledWaiters
     this.#settledWaiters = []
     for (const resolve of waiters) resolve()
-    this.#callbacks.onPromptSettled?.(this, response)
+    this.#callbacks.onPromptSettled?.(this, response, error)
   }
 
   #finishWith(response: PromptResponse): void {
@@ -395,9 +417,10 @@ export class PromptTurn {
       return
     }
     if (response.stopReason === 'end_turn') {
-      const notice = describeUpstreamErrorNotice(this.#stepTextParts.join(''), this.#stepToolCallSeen)
+      const stepText = this.#stepTextParts.join('')
+      const notice = describeUpstreamErrorNotice(stepText, this.#stepToolCallSeen)
       if (notice !== undefined) {
-        this.#fail({ code: AGY_TURN_ERROR.UPSTREAM_ERROR_NOTICE, message: notice }, true)
+        this.#fail(classifyUpstreamFailure(stepText, notice), true)
         return
       }
     }
@@ -488,7 +511,6 @@ export class PromptTurn {
         }
         if (toolCallId !== undefined && this.#priorStepToolCallIds.has(toolCallId)) return
         if (toolCallId !== undefined) this.#stepToolCallIds.add(toolCallId)
-        this.#stepToolCallSeen = true
         return
       }
       default:
@@ -558,22 +580,34 @@ export function isModelNotFoundErrorText(text: string): boolean {
   return /unknown model key\s+\S+\s*:\s*model not found|Unknown model ID\b/i.test(text)
 }
 
+const AGY_FIVE_HOUR_LIMIT_BANNER_RE =
+  /^\s*⚠\s*(5-hour(?:\s+[\w-]+)*\s+usage\s+limit\s+reached\b[^\n]*?)\s*$/i
+
+const AGY_QUOTA_BANNER_RE =
+  /^\s*⚠\s*([^\n]*?\b(?:5-hour(?:\s+[\w-]+)*\s+usage\s+limit|(?:individual|team|organization|account|daily|weekly|monthly|third-party)\s+(?:[\w-]+\s+)*(?:usage\s+limit|quota)|(?:usage\s+limit|quota))\s+reached\b[^\n]*?)\s*$/i
+
+const AGY_BILLING_OR_SUSPENDED_BANNER_RE =
+  /^\s*⚠\s+([^\n]*?(?:\baccount\s+(?:has been\s+)?(?:suspended|disabled)\b|\bbilling\b|\bterms\s+of\s+service\b|\bappeal\b)[^\n]*?)\s*$/i
+
 export function describeUpstreamErrorNotice(text: string, toolCallSeen: boolean): string | undefined {
   if (toolCallSeen) return undefined
-  if (/^\s*⚠\s*Verification Required\s*$/i.test(text)) {
+  if (/^\s*⚠\s*Verification Required\b[^\n]*?\s*$/i.test(text)) {
     return '上游返回了「⚠ Verification Required」，当前 Google 账号需要完成验证后才能继续对话；请在设置页点击刷新额度获取验证链接，或直接在浏览器完成账号验证后重试'
   }
-  if (/^\s*⚠\s*5-hour usage limit reached\b[^\n]*$/i.test(text)) {
-    return '上游返回了「5-hour usage limit reached」，当前模型已触及 5 小时滚动额度上限；请稍后重试或切换其它模型'
+  const fiveHourMatch = AGY_FIVE_HOUR_LIMIT_BANNER_RE.exec(text)
+  if (fiveHourMatch !== null) {
+    const rawDetail = fiveHourMatch[1] ?? '5-hour usage limit reached'
+    const detail = rawDetail.length > 200 ? `${rawDetail.slice(0, 200)}…` : rawDetail
+    return `上游返回了「${detail}」，当前模型已触及 5 小时滚动额度上限；请稍后重试或切换其它模型`
+  }
+  const quotaBannerMatch = AGY_QUOTA_BANNER_RE.exec(text)
+  if (quotaBannerMatch !== null) {
+    const rawDetail = quotaBannerMatch[1] ?? 'quota reached'
+    const detail = rawDetail.length > 200 ? `${rawDetail.slice(0, 200)}…` : rawDetail
+    return `上游返回了配额耗尽通告（${detail}）：当前账号或模型已触及额度上限；请按提示切换其它模型或等待额度重置后重试`
   }
   if (/^\s*⚠?\s*The requested model was not found,\s*or your project does not have access to it\.?\s*$/i.test(text)) {
     return '上游返回了模型不可用错误（The requested model was not found, or your project does not have access to it）：当前账号或项目无法访问所选模型，请刷新模型目录或切换其它模型'
-  }
-  const billingOrSuspendedMatch = /^\s*⚠\s+([^\n]*(?:account\s+(?:has been\s+)?(?:suspended|disabled)|billing|terms of service|appeal)[^\n]*)$/im.exec(text)
-  if (billingOrSuspendedMatch !== null) {
-    const rawDetail = billingOrSuspendedMatch[1] ?? ''
-    const detail = rawDetail.length > 200 ? `${rawDetail.slice(0, 200)}…` : rawDetail
-    return `上游返回了账号/账单拦截通告（HTTP 403）：${detail}。请按上游提示核实账号状态或账单设置后重试`
   }
   const executorMatch = /^\s*⚠\s+agent executor error\s*:\s*([^\n]+?)\s*$/i.exec(text)
   if (executorMatch !== null) {
@@ -586,13 +620,108 @@ export function describeUpstreamErrorNotice(text: string, toolCallSeen: boolean)
       + ' 上游失败被 agent 当成正文返回，本轮没有任何产出；请稍后重试'
   }
   const match = /^\s*⚠\s+([A-Z][A-Z0-9_]*)\s+\(code\s+(\d{3})\)\s*:\s*([^\n]*?)\s*$/.exec(text)
-  if (match === null) return undefined
-  const status = match[1] ?? ''
-  const code = match[2] ?? ''
-  const rawDetail = match[3] ?? ''
-  const detail = rawDetail.length > 200 ? `${rawDetail.slice(0, 200)}…` : rawDetail
-  return `上游以 ${status} (HTTP ${code}) 结束了本轮，正文只有这条通告：${detail}`
-    + ' 上游失败被 agent 当成正文返回，本轮没有任何产出；先检查本轮注入的指令或稍后重试'
+  if (match !== null) {
+    const status = match[1] ?? ''
+    const code = match[2] ?? ''
+    const rawDetail = match[3] ?? ''
+    const detail = rawDetail.length > 200 ? `${rawDetail.slice(0, 200)}…` : rawDetail
+    return `上游以 ${status} (HTTP ${code}) 结束了本轮，正文只有这条通告：${detail}`
+      + ' 上游失败被 agent 当成正文返回，本轮没有任何产出；先检查本轮注入的指令或稍后重试'
+  }
+  const billingOrSuspendedMatch = AGY_BILLING_OR_SUSPENDED_BANNER_RE.exec(text)
+  if (billingOrSuspendedMatch !== null) {
+    const rawDetail = billingOrSuspendedMatch[1] ?? ''
+    const detail = rawDetail.length > 200 ? `${rawDetail.slice(0, 200)}…` : rawDetail
+    return `上游返回了账号/账单拦截通告（HTTP 403）：${detail}。请按上游提示核实账号状态或账单设置后重试`
+  }
+  const bareWarnMatch = /^\s*⚠\s+([^\n]+?)\s*$/.exec(text)
+  if (bareWarnMatch !== null && isAgyContextWindowExceeded(bareWarnMatch[1] ?? '')) {
+    const rawDetail = bareWarnMatch[1] ?? ''
+    const detail = rawDetail.length > 200 ? `${rawDetail.slice(0, 200)}…` : rawDetail
+    return `上游返回了上下文窗口超限通告：${detail}`
+  }
+  return undefined
+}
+
+/**
+ * 覆盖 OpenAI 兼容措辞（`isContextWindowExceededError`）以及 Antigravity 上游
+ * Google CloudCode / Vertex Gemini（`input token count ... exceeds the maximum`）与
+ * Anthropic Claude（`prompt is too long: N tokens > M maximum`）的上下文窗口超限文案。
+ */
+export function isAgyContextWindowExceeded(detail: string): boolean {
+  if (
+    /\bper\s+(?:second|minute|hour|day)\b/i.test(detail)
+    || /\b(?:max_)?output[\s_]+tokens?\b/i.test(detail)
+  ) {
+    return false
+  }
+  return isContextWindowExceededError(detail)
+    || /\bprompt\s+is\s+too\s+long\s*:\s*\d+\s*tokens?\s*>\s*\d+\s*maximum\b/i.test(detail)
+    || /\b(?:input\s+)?token\s+count\b[^\n]*?\bexceeds\s+the\s+maximum\b/i.test(detail)
+    || /\bexceeds\s+the\s+maximum\s+(?:number\s+of\s+)?tokens\b/i.test(detail)
+}
+
+/**
+ * 将上游伪正文错误通告分类为符合 DSH 0.3.0 语义的 `LlmFailure`：
+ * - 上下文超限映射为 `CONTEXT_WINDOW_EXCEEDED`（触发 `dsh-compaction-basic` 紧急压缩）；
+ * - 5 小时滚动配额/账户额度耗尽映射为 `QUOTA`；
+ * - HTTP 429 瞬时限流映射为 `RATE_LIMIT`（携带 `status: 429`）；
+ * - HTTP 5xx 服务端异常映射为 `SERVER`（携带 `status: 5xx`）；
+ * - HTTP 401 映射为 `AUTH`（携带 `status: 401`）；
+ * - 其余通用/模型缺失/账号验证通告保留 `AGY_UPSTREAM_ERROR_NOTICE`（附带可解析的 HTTP `status`）。
+ */
+export function classifyUpstreamFailure(rawText: string, noticeMessage: string): LlmFailure {
+  const codeMatch = /\(code\s+(\d{3})\)/.exec(rawText)
+  const parsedCode = codeMatch ? Number.parseInt(codeMatch[1]!, 10) : undefined
+  const status = parsedCode !== undefined && parsedCode >= 100 && parsedCode <= 599
+    ? parsedCode
+    : AGY_QUOTA_BANNER_RE.test(rawText)
+      ? 429
+      : /^\s*⚠\s*Verification Required\b[^\n]*?\s*$/i.test(rawText)
+        || AGY_BILLING_OR_SUSPENDED_BANNER_RE.test(rawText)
+        ? 403
+        : undefined
+
+  if ((status === undefined || status === 400 || status === 413) && isAgyContextWindowExceeded(rawText)) {
+    return {
+      code: CONTEXT_WINDOW_EXCEEDED_CODE,
+      message: noticeMessage,
+      ...(status !== undefined ? { status } : {}),
+    }
+  }
+  if (AGY_QUOTA_BANNER_RE.test(rawText) || (status === 429 && isQuotaExceededError(rawText))) {
+    return {
+      code: QUOTA_EXCEEDED_CODE,
+      message: noticeMessage,
+      status: status ?? 429,
+    }
+  }
+  if (status === 429) {
+    return {
+      code: 'RATE_LIMIT',
+      message: noticeMessage,
+      status: 429,
+    }
+  }
+  if (status !== undefined && status >= 500 && status <= 599) {
+    return {
+      code: 'SERVER',
+      message: noticeMessage,
+      status,
+    }
+  }
+  if (status === 401) {
+    return {
+      code: 'AUTH',
+      message: noticeMessage,
+      status: 401,
+    }
+  }
+  return {
+    code: AGY_TURN_ERROR.UPSTREAM_ERROR_NOTICE,
+    message: noticeMessage,
+    ...(status !== undefined ? { status } : {}),
+  }
 }
 
 function readErrorCode(error: unknown): string {

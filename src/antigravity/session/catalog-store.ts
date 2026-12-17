@@ -168,6 +168,17 @@ export class CatalogStore {
     this.#cliFamilyTiers.clear()
   }
 
+  /**
+   * 切换活跃账号时清空上一账号的 ACP 被动模型观测与 CLI 模型清单，
+   * 保留已实测的 `contextWindows` 与思考档位偏好，避免账号 A 的套餐专属模型在账号 B 下误报目录收缩。
+   */
+  resetForAccountChange(): void {
+    this.clearCliModels()
+    this.#acpModels.clear()
+    this.#acpFamilyTiers.clear()
+    this.#catalogShrinkDetected = false
+  }
+
   noteContextWindow(modelId: string, size: number): void {
     if (!modelId || !Number.isFinite(size) || size <= 0) return
     const rounded = Math.trunc(size)
@@ -436,8 +447,10 @@ export class CatalogStore {
   /** 给设置页展示的完整模型列表（不含隐藏过滤，以便重新启用）。 */
   async listAllModels(provider = PROVIDER_ID): Promise<LlmModelInfo[]> {
     await this.#ensureCacheLoaded()
-    // Cold start must union the official CLI list even when a warm disk cache exists, otherwise a
-    // partial cached catalog (e.g. a single model observed from one session) is served forever.
+    // Cold start with NO disk cache must union the official CLI list even when a session already
+    // revealed some ACP models; otherwise the picker stays at the one model that session observed.
+    // A warm disk cache is served as-is (upstream behaviour) until an explicit refresh or a detected
+    // shrink, so startup does not spawn the CLI on every launch.
     const needsColdStartUnion =
       !this.#hasDiskCache && !this.#initialCliUnionDone && this.#options.loadCliModels !== undefined
     if (
@@ -462,11 +475,14 @@ export class CatalogStore {
     }))
   }
 
-  async resolveModel(provider: string, modelId: string): Promise<LlmResolvedModelInfo> {
+  async resolveModel(provider: string, modelId: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    signal?.throwIfAborted()
     await this.#ensureCacheLoaded()
+    signal?.throwIfAborted()
     const knownFromAcp = this.#acpFamilyTiers.has(modelId)
     if (!knownFromAcp && this.#cliModels.size === 0 && this.#cliFamilyTiers.size === 0 && this.#options.loadCliModels) {
       await this.refreshCliModels(false)
+      signal?.throwIfAborted()
     }
     const known = this.#acpModels.get(modelId) ?? this.#cliModels.get(modelId)
     const modalities = this.#inputModalities()

@@ -17,7 +17,7 @@ import type {
   ModelPricingView,
 } from '../shared/rpc-contract.js'
 import type { HostContextLike } from './backend.js'
-import { StarapiError } from './errors.js'
+import { redact, StarapiError } from './errors.js'
 import type { BuiltModelEntry } from './families.js'
 import { mapLimit, PROBE_CONCURRENCY } from './probe.js'
 
@@ -454,7 +454,8 @@ export function grokReasoningEffortsFor(
     if (value === 'none') out.off = 'none'
     else if (VALID_GROK_EFFORTS.has(value)) out[value] = value
   }
-  return Object.keys(out).length > 0 ? out : false
+  // `dsh-llm-pi-ai` rejects `reasoningEfforts` offering no thinking level beyond `off`.
+  return Object.keys(out).some((k) => k !== 'off') ? out : false
 }
 
 export function buildGrokModelEntry(model: GrokDetailedModel): BuiltModelEntry {
@@ -553,7 +554,7 @@ export async function fetchGrokCatalog(
       )
       return mergeGrokModelDetail(model, detailPayload, previous)
     } catch (error) {
-      logger?.warn?.(`starapi: could not read Grok model capabilities for "${model.id}": ${error instanceof Error ? error.message : String(error)}`)
+      logger?.warn?.(`starapi: could not read Grok model capabilities for "${model.id}": ${redact(error, [token])}`)
       // Keep whatever the previous sync established instead of downgrading to "no tiers".
       return mergeGrokModelDetail(model, undefined, previous)
     } finally {
@@ -595,8 +596,10 @@ export function parseGrokBilling(payload: unknown): GrokSubscriptionUsageView {
 
   const directPercent = finiteGrokNumber(config.creditUsagePercent ?? config.credit_usage_percent)
   let percent = 0
+  let hasPercent = false
   if (directPercent !== undefined) {
     percent = Math.round(Math.max(0, Math.min(100, directPercent)))
+    hasPercent = true
   } else {
     const usedObj = config.used !== null && typeof config.used === 'object' ? (config.used as Record<string, unknown>) : undefined
     const limitObj =
@@ -607,7 +610,17 @@ export function parseGrokBilling(payload: unknown): GrokSubscriptionUsageView {
     const limit = finiteGrokNumber(limitObj?.val)
     if (used !== undefined && limit !== undefined && limit > 0) {
       percent = Math.round(Math.max(0, Math.min(100, (used / limit) * 100)))
+      hasPercent = true
+    } else if (limit === 0 && used !== undefined && used > 0) {
+      percent = 100
+      hasPercent = true
+    } else if (used === 0 && limit === 0) {
+      percent = 100
+      hasPercent = true
     }
+  }
+  if (!hasPercent && !Array.isArray(config.productUsage)) {
+    throw new StarapiError('UPSTREAM', 'xAI billing payload reported no usage percentage or credit limits')
   }
 
   const products: GrokProductUsageView[] = Array.isArray(config.productUsage)

@@ -13,7 +13,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-llm'
+import { resolveImageAttachmentAccess } from '@deepseek-ai/dsh-llm'
 import { agyLlmError } from './runtime/abort.js'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
@@ -118,6 +118,7 @@ interface LlmRegistryLike {
     messages: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
     maxTokens?: number
     reasoningEffort?: string
+    purpose?: string
     signal?: AbortSignal
   }): AsyncIterable<{
     type: string
@@ -213,6 +214,7 @@ export class AntigravityHostController {
   private _unregisterAdapter: (() => void) | { dispose?(): void } | undefined
   private _unsubAccountTiers: (() => void) | undefined
   private _unsubAccountQuota: (() => void) | undefined
+  private _scopeEventDisposers: Array<() => void> = []
   private readonly _accountTierNames = new Map<string, string>()
   private readonly _quotaEntries = new Map<string, QuotaCacheEntry>()
   private readonly _storageLocks = new Map<string, StorageLockEntry>()
@@ -221,6 +223,9 @@ export class AntigravityHostController {
   private _mounted = false
   private _mountRequested = false
   private _disposed = false
+  private _accountsHasSubprocess = false
+  private _lastActiveAccountId: string | undefined
+  private _deactivating: Promise<void> | undefined
   private _adapterConflict = false
   private _adapterConflictMessage: string | undefined
 
@@ -403,7 +408,15 @@ export class AntigravityHostController {
         this.invalidateQuotaCache(event.accountId)
         this._accountTierNames.delete(event.accountId)
       }
+      const activeId = accounts.active().id
+      if (this._lastActiveAccountId !== undefined && activeId !== this._lastActiveAccountId) {
+        this._lastActiveAccountId = activeId
+        this._catalog.resetForAccountChange()
+        this.notifyCatalogChanged()
+      }
     })
+    this._accountsHasSubprocess = subprocess !== undefined
+    this._lastActiveAccountId = accounts.active().id
     this._accounts = accounts
     return accounts
   }
@@ -432,13 +445,13 @@ export class AntigravityHostController {
         const subprocess = this.resolveSubprocess(scope)
         if (!llm || !subprocess) return
         this.activateRuntime(scope, llm, subprocess)
-        const effectFn = scope.effect as ((fn: () => () => void, label?: string) => void) | undefined
+        const effectFn = scope.effect as
+          | ((fn: () => () => Promise<void> | void, label?: string) => void)
+          | undefined
         if (typeof effectFn === 'function') {
           effectFn.call(
             scope,
-            () => () => {
-              void this.deactivateRuntime()
-            },
+            () => () => this.deactivateRuntime(),
             'starapi: antigravity-acp runtime scope',
           )
         }
@@ -459,8 +472,8 @@ export class AntigravityHostController {
     if (this._disposed || this._mounted) return
     this._mounted = true
 
-    if (this._accounts) {
-      // Upgrade dormant accounts manager with real subprocess authDriver.
+    if (this._accounts && !this._accountsHasSubprocess) {
+      // Upgrade dormant accounts manager with real subprocess authDriver without interrupting an already-live driver.
       this._unsubAccountQuota?.()
       this._unsubAccountQuota = undefined
       void this._accounts.dispose().catch(() => undefined)
@@ -496,11 +509,22 @@ export class AntigravityHostController {
     const getService = (name: string): unknown => {
       const scopeGet = scope.get as ((k: string) => unknown) | undefined
       if (typeof scopeGet === 'function') {
-        const hit = scopeGet.call(scope, name)
-        if (hit !== undefined) return hit
+        try {
+          const hit = scopeGet.call(scope, name)
+          if (hit !== undefined) return hit
+        } catch {
+          /* ignore uninjected scope service lookup */
+        }
       }
       const rootGet = this._rawCtx.get as ((k: string) => unknown) | undefined
-      return typeof rootGet === 'function' ? rootGet.call(this._rawCtx, name) : undefined
+      if (typeof rootGet === 'function') {
+        try {
+          return rootGet.call(this._rawCtx, name)
+        } catch {
+          return undefined
+        }
+      }
+      return undefined
     }
 
     const adapter = new AntigravityAcpAdapter({
@@ -544,11 +568,32 @@ export class AntigravityHostController {
         }
       },
       canReadImages: () => this._attachmentStore !== undefined,
-      readImage: (ref, signal) => {
-        if (!this._attachmentStore) {
+      readImage: (ref, signal, target) => {
+        const store = this._attachmentStore
+        if (!store) {
           throw agyLlmError('宿主附件服務不可用，無法讀取圖片', 'AGY_IMAGE_UNAVAILABLE')
         }
-        return this._attachmentStore.readImage(ref, signal)
+        if (target && typeof store.readImageRequest === 'function') {
+          return store.readImageRequest(ref, target, signal)
+        }
+        return store.readImage(ref, signal)
+      },
+      resolveImageAccess: (ref) => {
+        const store = this._attachmentStore
+        if (!store || typeof store.imageHostPath !== 'function') return undefined
+        const fsService = getService('fs') as
+          | { processPathFromHostPath?: (hostPath: string) => string | undefined }
+          | undefined
+        if (!fsService || typeof fsService.processPathFromHostPath !== 'function') return undefined
+        try {
+          return resolveImageAttachmentAccess(
+            store,
+            (hostPath) => fsService.processPathFromHostPath!(hostPath),
+            ref,
+          )
+        } catch {
+          return undefined
+        }
       },
       log: this._log,
     })
@@ -578,12 +623,47 @@ export class AntigravityHostController {
     }
 
     // Release live MCP bridge scopes when DSH unloads a session from memory while keeping sessions.json.
-    const onFn = scope.on as ((event: string, listener: (payload: { id: string }) => void) => void) | undefined
-    onFn?.call(scope, 'session/disposed', (session) => {
+    const onFn = scope.on as ((event: string, listener: (payload: Record<string, unknown>) => void) => unknown) | undefined
+    const trackScopeOn = (event: string, listener: (payload: Record<string, unknown>) => void): void => {
+      const off = onFn?.call(scope, event, listener)
+      if (typeof off === 'function') {
+        this._scopeEventDisposers.push(() => {
+          try {
+            ;(off as () => unknown)()
+          } catch {
+            /* ignore */
+          }
+        })
+      }
+    }
+    trackScopeOn('session/disposed', (session) => {
       try {
-        adapter.releaseConversation(String(session.id))
+        if (session && typeof session.id === 'string') {
+          adapter.releaseConversation(String(session.id))
+        }
       } catch (error) {
         this._log.warn('antigravity-acp: 釋放已卸載會話失敗', error)
+      }
+    })
+    trackScopeOn('agent/status', (payload) => {
+      try {
+        if (payload?.status !== 'idle') return
+        const agent = payload.agent as { id?: unknown } | undefined
+        if (agent && typeof agent.id === 'string') {
+          adapter.cancelParkedConversation(String(agent.id))
+        }
+      } catch (error) {
+        this._log.warn('antigravity-acp: 清理空閒代理掛起回合失敗', error)
+      }
+    })
+    trackScopeOn('agent/disposed', (payload) => {
+      try {
+        const agent = payload?.agent as { id?: unknown } | undefined
+        if (agent && typeof agent.id === 'string') {
+          adapter.cancelParkedConversation(String(agent.id), 'DSH 代理已卸載，取消掛起的工具等待')
+        }
+      } catch (error) {
+        this._log.warn('antigravity-acp: 清理已卸載代理掛起回合失敗', error)
       }
     })
 
@@ -794,12 +874,27 @@ export class AntigravityHostController {
       if (existing) return { installed: false, message: `官方 CLI 已存在：${existing}` }
       const fetchFn =
         this._fetchOverride ?? (this._pluginFetch as unknown as typeof fetch | undefined) ?? fetch
-      const outcome = await installAgyCli({
-        targetDir: join(homedir(), '.local', 'bin'),
-        fetchImpl: fetchFn,
-      })
-      this._log.info(`antigravity-acp: 已安裝官方 CLI ${outcome.version} → ${outcome.path}`)
-      return { installed: true, message: `已安裝官方 CLI ${outcome.version}（${outcome.path}）` }
+      try {
+        const outcome = await installAgyCli({
+          targetDir: join(homedir(), '.local', 'bin'),
+          fetchImpl: fetchFn,
+        })
+        this._log.info(`antigravity-acp: 已安裝官方 CLI ${outcome.version} → ${outcome.path}`)
+        this._catalog.clearCliModels()
+        this.notifyCatalogChanged()
+        const overridePath =
+          this.effectiveConfig().agyCliPath?.trim() || process.env.AGY_CLI_BIN?.trim()
+        if (overridePath && !this.findCli()) {
+          const hint = `已安裝官方 CLI ${outcome.version}（${outcome.path}），但目前設定嘅 agyCliPath / AGY_CLI_BIN（${overridePath}）指向唔存在嘅路徑；請喺「連接與高級」清空或改為 ${outcome.path}`
+          this._log.warn(`antigravity-acp: ${hint}`)
+          return { installed: true, message: hint }
+        }
+        return { installed: true, message: `已安裝官方 CLI ${outcome.version}（${outcome.path}）` }
+      } catch (error) {
+        const detail = redactSensitiveText(error instanceof Error ? error.message : String(error))
+        this._log.warn('antigravity-acp: 安裝官方 CLI 失敗', detail)
+        return { installed: false, message: detail }
+      }
     })()
     this._installInflight = run
     try {
@@ -968,10 +1063,11 @@ export class AntigravityHostController {
     request: ReadQuotaRequest | undefined,
     requestedId: string | undefined,
     accountId: string,
+    redirectDepth = 0,
   ): Promise<QuotaSnapshot> {
     const accounts = this.ensureAccounts(this.resolveSubprocess())
-    if (requestedId === undefined && accounts.active().id !== accountId) {
-      return this.readQuota(request)
+    if (requestedId === undefined && redirectDepth < 2 && accounts.active().id !== accountId) {
+      return this.readQuota(request, redirectDepth + 1)
     }
     const plan =
       result.status === 'ok' && !result.plan ? this._accountTierNames.get(accountId) : undefined
@@ -1039,7 +1135,7 @@ export class AntigravityHostController {
     }
   }
 
-  async readQuota(request?: unknown): Promise<QuotaSnapshot> {
+  async readQuota(request?: unknown, redirectDepth = 0): Promise<QuotaSnapshot> {
     const parsed: ReadQuotaRequest | undefined = parseReadQuotaRequest(request)
     const requestedId = parsed?.accountId
     const account = this.resolveAccount(requestedId)
@@ -1050,23 +1146,22 @@ export class AntigravityHostController {
       const existing = entry.inflight
       if (!force || entry.inflightForced) {
         const result = await existing
-        return this.finalizeQuota(result, parsed, requestedId, account.id)
+        return this.finalizeQuota(result, parsed, requestedId, account.id, redirectDepth)
       }
       await existing.catch(() => undefined)
     }
 
-    const run = this.fetchQuotaForAccount(account, entry, force)
-    entry.inflight = run
-    entry.inflightForced = force
-    try {
-      const result = await run
-      return await this.finalizeQuota(result, parsed, requestedId, account.id)
-    } finally {
+    let run!: Promise<QuotaSnapshot>
+    run = this.fetchQuotaForAccount(account, entry, force).finally(() => {
       if (entry.inflight === run) {
         entry.inflight = undefined
         entry.inflightForced = false
       }
-    }
+    })
+    entry.inflight = run
+    entry.inflightForced = force
+    const result = await run
+    return this.finalizeQuota(result, parsed, requestedId, account.id, redirectDepth)
   }
 
   /* ── QuickTest (`pong`) via Host `llm.stream` ─────────────────────── */
@@ -1102,6 +1197,7 @@ export class AntigravityHostController {
         messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word: pong' }] }],
         maxTokens: 2_048,
         ...(effectiveEffort === undefined ? {} : { reasoningEffort: effectiveEffort }),
+        purpose: 'quick-test',
         signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       })) {
         if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
@@ -1146,16 +1242,23 @@ export class AntigravityHostController {
   /* ── Reverse Teardown ─────────────────────────────────────────────── */
 
   private async deactivateRuntime(): Promise<void> {
+    if (this._deactivating) return this._deactivating
     if (!this._mounted) return
     this._mounted = false
 
-    this._ephemeralCleaner?.dispose()
+    // Snapshot and detach every runtime-owned resource synchronously, BEFORE the first `await`.
+    // Cordis may re-run `activateRuntime()` (e.g. a `subprocess` restart) while the bounded
+    // `cleaner.flush()` below is pending; reading `this._adapter` / `this._runtime` after that await
+    // would dispose the freshly activated instances, and a still-registered old adapter would make
+    // the new `registerAdapter` call report a provider conflict.
+    const cleaner = this._ephemeralCleaner
     this._ephemeralCleaner = undefined
-
+    for (const off of this._scopeEventDisposers.splice(0)) {
+      off()
+    }
     this._unsubAccountTiers?.()
     this._unsubAccountTiers = undefined
     this._accountTierNames.clear()
-
     const unreg = this._unregisterAdapter
     this._unregisterAdapter = undefined
     if (typeof unreg === 'function') {
@@ -1171,7 +1274,6 @@ export class AntigravityHostController {
         /* ignore */
       }
     }
-
     const adapter = this._adapter
     this._adapter = undefined
     const runtime = this._runtime
@@ -1179,15 +1281,33 @@ export class AntigravityHostController {
     const pFetch = this._pluginFetch
     this._pluginFetch = undefined
 
-    try {
-      await adapter?.dispose()
-    } finally {
-      try {
-        await runtime?.dispose()
-      } finally {
-        await pFetch?.close()
+    const run = (async (): Promise<void> => {
+      if (cleaner) {
+        await Promise.race([
+          cleaner.flush().catch(() => undefined),
+          new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 3_000)
+            timer.unref?.()
+          }),
+        ])
+        cleaner.dispose()
       }
-    }
+
+      try {
+        await adapter?.dispose()
+      } finally {
+        try {
+          await runtime?.dispose()
+        } finally {
+          await pFetch?.close()
+        }
+      }
+    })().finally(() => {
+      if (this._deactivating === run) this._deactivating = undefined
+    })
+
+    this._deactivating = run
+    return run
   }
 
   async dispose(): Promise<void> {

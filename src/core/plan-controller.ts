@@ -70,6 +70,8 @@ export class PlanController {
   private readonly _options: PlanControllerOptions
   private readonly _cache = new Map<PlanProviderId, CacheEntry>()
   private readonly _inflight = new Map<PlanProviderId, { promise: Promise<PlanUsageView>; forced: boolean }>()
+  private readonly _epochs = new Map<PlanProviderId, number>()
+  private _disposed = false
   private _login: { status: 'idle' | 'pending'; error: string | null; controller: AbortController | null } = {
     status: 'idle',
     error: null,
@@ -82,7 +84,22 @@ export class PlanController {
     this._options = options
   }
 
+  private _epochFor(provider: PlanProviderId): number {
+    return this._epochs.get(provider) ?? 0
+  }
+
+  private _bumpEpoch(provider?: PlanProviderId): void {
+    if (provider) {
+      this._epochs.set(provider, this._epochFor(provider) + 1)
+    } else {
+      for (const id of PLAN_PROVIDER_IDS) {
+        this._epochs.set(id, this._epochFor(id) + 1)
+      }
+    }
+  }
+
   invalidate(provider?: PlanProviderId): void {
+    this._bumpEpoch(provider)
     if (provider) {
       this._cache.delete(provider)
       this._inflight.delete(provider)
@@ -157,9 +174,13 @@ export class PlanController {
       const hit = this._cache.get(provider)
       if (hit && Date.now() - hit.at < PLAN_CACHE_TTL_MS) return hit.view
     }
+    const startEpoch = this._epochFor(provider)
     const run = this._readUsageUncached(provider).then((view) => {
       // Only cache a successful read; an error must be retryable immediately.
-      if (view.error === null && view.usage) this._cache.set(provider, { at: Date.now(), view })
+      // Skip caching if invalidated (e.g. signOut/signIn) or disposed while in flight.
+      if (!this._disposed && this._epochFor(provider) === startEpoch && view.error === null && view.usage) {
+        this._cache.set(provider, { at: Date.now(), view })
+      }
       return view
     })
     this._inflight.set(provider, { promise: run, forced: force })
@@ -283,6 +304,8 @@ export class PlanController {
   }
 
   async disposeAsync(): Promise<void> {
+    this._disposed = true
+    this._bumpEpoch()
     this.cancelLogin()
     this._cache.clear()
     this._inflight.clear()

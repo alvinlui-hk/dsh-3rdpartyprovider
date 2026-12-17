@@ -9,6 +9,8 @@
  *   旧链路空闲后自动回收；同时为新账号立即冷启动独立进程；
  * - 负责 Windows Low 完整性诊断、凭据自动导入、进程异常回收与卸载清理闭环。
  */
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { hasVerifiedIsolatedSignIn, isolationArgsForAccount } from '../accounts/isolation.js'
@@ -395,7 +397,7 @@ export class AcpRuntimeManager {
     try {
       const handle = this.#options.subprocess.spawn({
         argv: ['icacls', target],
-        cwd: process.cwd(),
+        cwd: resolveSafeRuntimeCwd(),
         stdio: { stdin: 'ignore', stdout: { maxBytes: 32 * 1024 }, stderr: { maxBytes: 8 * 1024 } },
         graceMs: 3_000,
         signal: AbortSignal.timeout(5_000),
@@ -407,4 +409,14 @@ export class AcpRuntimeManager {
       return undefined
     }
   }
+}
+
+function resolveSafeRuntimeCwd(): string {
+  try {
+    const current = process.cwd()
+    if (current && current !== '/' && existsSync(current)) return current
+  } catch {
+    // 工作目录已删除时回退至 homedir()
+  }
+  return homedir()
 }

@@ -393,23 +393,51 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
       const rows = await call<PlanUsageView[]>((face) =>
         face.planUsage?.({ ...(provider ? { provider } : {}), ...(force ? { force: true } : {}) }),
       )
-      return Array.isArray(rows) ? rows : []
+      const list = Array.isArray(rows) ? rows : []
+      // If an async browser sign-in or key fill just transitioned a plan gateway from error to
+      // healthy usage, clear the stale error in `usageCache` so the composer pill refreshes immediately.
+      let wokeAny = false
+      for (const row of list) {
+        const gw = row?.provider as GatewayId | undefined
+        if (gw && (gw === 'qwen' || gw === 'zai' || gw === 'minimax') && row.error === null && row.usage) {
+          if (usageCache.get(gw)?.status === 'error') {
+            invalidateGateway(gw)
+            wokeAny = true
+          }
+        }
+      }
+      if (wokeAny) {
+        for (const fn of stateListeners) fn()
+      }
+      return list
     },
 
     async planSignIn(cookie) {
-      return call<PlanUsageView>((face) => face.planSignIn?.({ cookie }))
+      const view = await call<PlanUsageView>((face) => face.planSignIn?.({ cookie }))
+      invalidateGateway('qwen')
+      for (const fn of stateListeners) fn()
+      return view
     },
 
     async planSignOut() {
-      return call<PlanUsageView>((face) => face.planSignOut?.())
+      const view = await call<PlanUsageView>((face) => face.planSignOut?.())
+      invalidateGateway('qwen')
+      for (const fn of stateListeners) fn()
+      return view
     },
 
     async planLogin() {
-      return call<PlanUsageView>((face) => face.planLogin?.())
+      const view = await call<PlanUsageView>((face) => face.planLogin?.())
+      invalidateGateway('qwen')
+      for (const fn of stateListeners) fn()
+      return view
     },
 
     async planCancel() {
-      return call<PlanUsageView>((face) => face.planCancel?.())
+      const view = await call<PlanUsageView>((face) => face.planCancel?.())
+      invalidateGateway('qwen')
+      for (const fn of stateListeners) fn()
+      return view
     },
 
     testModel(req) {

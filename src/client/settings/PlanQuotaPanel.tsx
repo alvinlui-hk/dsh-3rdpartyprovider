@@ -92,7 +92,10 @@ export function PlanQuotaPanel({
     try {
       const rows = await api.planUsage(provider, force)
       const next = rows.find((r) => r.provider === provider) ?? null
-      if (alive.current) setView(next)
+      if (alive.current) {
+        setView(next)
+        setError(null)
+      }
     } catch (err) {
       if (alive.current) setError(err instanceof Error ? err.message : String(err))
     }
@@ -133,6 +136,18 @@ export function PlanQuotaPanel({
   const usage = view?.usage ?? null
   const plan = str(usage?.plan)
   const errCode = view?.error ?? null
+  const showErrNotice =
+    errCode !== null
+    && errCode !== 'PLAN_NO_KEY'
+    && !(provider === 'qwen' && !view?.configured && errCode === 'PLAN_SIGN_IN_REQUIRED')
+  const errNoticeText =
+    errCode === null
+      ? null
+      : provider !== 'qwen' && errCode === 'PLAN_SIGN_IN_REQUIRED'
+        ? t('plan.keyRejected')
+        : t(`plan.err.${errCode}`) === `plan.err.${errCode}`
+          ? errCode
+          : t(`plan.err.${errCode}`)
 
   return (
     <div style={{ display: 'grid', gap: '8px' }} data-testid={`plan-panel-${provider}`}>
@@ -148,9 +163,7 @@ export function PlanQuotaPanel({
       </Row>
 
       {error ? <Notice kind="error">{error}</Notice> : null}
-      {errCode && errCode !== 'PLAN_SIGN_IN_REQUIRED' && errCode !== 'PLAN_NO_KEY' ? (
-        <Notice kind="warn">{t(`plan.err.${errCode}`) === `plan.err.${errCode}` ? errCode : t(`plan.err.${errCode}`)}</Notice>
-      ) : null}
+      {showErrNotice && errNoticeText ? <Notice kind="warn">{errNoticeText}</Notice> : null}
 
       {usage ? (
         <div style={{ display: 'grid', gap: '8px' }}>
@@ -251,7 +264,7 @@ export function PlanQuotaPanel({
         </div>
       ) : null}
 
-      {provider !== 'qwen' && !view?.configured ? (
+      {provider !== 'qwen' && view !== null && !view.configured ? (
         <Notice kind="warn">{t('plan.noKey')}</Notice>
       ) : null}
     </div>

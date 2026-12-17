@@ -47,20 +47,26 @@ export interface RelayRequestOptions {
   timeoutMs: number
   style?: 'anthropic' | 'bearer'
   fetchImpl?: typeof fetch
+  signal?: AbortSignal
 }
 
 /** One relay HTTP request. Never throws: transport failure returns `status: 0`. */
 export async function relayRequest(
   root: string,
   path: string,
-  { key, body, timeoutMs, style = 'bearer', fetchImpl = fetch }: RelayRequestOptions,
+  { key, body, timeoutMs, style = 'bearer', fetchImpl = fetch, signal }: RelayRequestOptions,
 ): Promise<RelayHttpResult> {
+  if (signal?.aborted) {
+    return { status: 0, errorType: 'aborted', message: 'probe aborted', json: undefined }
+  }
+  const timeoutSignal = AbortSignal.timeout(Math.max(1_000, timeoutMs))
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
   let response: Response
   try {
     response = await fetchImpl(`${root}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       redirect: 'manual',
-      signal: AbortSignal.timeout(Math.max(1_000, timeoutMs)),
+      signal: combinedSignal,
       headers:
         style === 'anthropic'
           ? {
@@ -77,6 +83,9 @@ export async function relayRequest(
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch (error) {
+    if (signal?.aborted) {
+      return { status: 0, errorType: 'aborted', message: 'probe aborted', json: undefined }
+    }
     const errName = error && typeof error === 'object' && 'name' in error ? String((error as { name?: unknown }).name) : ''
     return {
       status: 0,
@@ -133,8 +142,9 @@ export async function listModels(
   root: string,
   key: string,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<ListedModels> {
-  const result = await relayRequest(root, '/v1/models', { key, timeoutMs: LIST_TIMEOUT_MS, fetchImpl })
+  const result = await relayRequest(root, '/v1/models', { key, timeoutMs: LIST_TIMEOUT_MS, fetchImpl, signal })
   if (result.status === 401 || result.errorType === 'INVALID_API_KEY') {
     throw new StarapiError('KEY_INVALID', `${family.displayName} refused the key`)
   }
@@ -156,10 +166,12 @@ function asker(
   deadline: number,
   probeTimeoutMs: number,
   fetchImpl: typeof fetch,
+  signal?: AbortSignal,
 ): (body: unknown) => Promise<RelayHttpResult> {
   const transient = (result: RelayHttpResult): boolean =>
     result.status === 429 || result.status === 0 || result.status >= 500
   return async (body: unknown) => {
+    if (signal?.aborted) return { status: 0, errorType: 'aborted', message: 'probe aborted' }
     const left = deadline - Date.now()
     if (left < 2_000) return { status: 0, errorType: 'budget', message: 'probe budget exhausted' }
     let result = await relayRequest(root, path, {
@@ -168,28 +180,50 @@ function asker(
       style,
       timeoutMs: Math.min(probeTimeoutMs, left),
       fetchImpl,
+      signal,
     })
-    if (transient(result) && deadline - Date.now() > RETRY_DELAY_MS + 2_000) {
+    if (!signal?.aborted && transient(result) && deadline - Date.now() > RETRY_DELAY_MS + 2_000) {
       await sleep(RETRY_DELAY_MS)
+      if (signal?.aborted) return { status: 0, errorType: 'aborted', message: 'probe aborted' }
       result = await relayRequest(root, path, {
         key,
         body,
         style,
         timeoutMs: Math.min(probeTimeoutMs, deadline - Date.now()),
         fetchImpl,
+        signal,
       })
     }
     return result
   }
 }
 
-async function largestCap(accepts: (cap: number) => Promise<boolean>): Promise<number | undefined> {
+/**
+ * Classify an output-cap probe into tri-state:
+ * - `true`:  HTTP 200 (accepted)
+ * - `undefined`: probe could not be sent (`budget` exhausted, `aborted`, or `status === 0` network drop)
+ *   — inconclusive, so `largestCap` must abort rather than lock in a smaller cap as `verified: true`
+ * - `false`: upstream HTTP rejection after `asker` retry (including StarAPI's HTTP 503
+ *   `gateway_failover_exhausted` when no pool upstream supports `max_tokens: 128_000`, which
+ *   `largestCap` double-checks by re-probing `prev` once a smaller cap returns HTTP 200)
+ */
+function classifyCapProbe(result: RelayHttpResult): boolean | undefined {
+  if (result.status === 200) return true
+  if (result.status === 0) return undefined
+  return false
+}
+
+async function largestCap(accepts: (cap: number) => Promise<boolean | undefined>): Promise<number | undefined> {
   for (let index = 0; index < OUTPUT_CAPS.length; index++) {
     const candidate = OUTPUT_CAPS[index]!
-    if (!(await accepts(candidate))) continue
+    const verdict = await accepts(candidate)
+    if (verdict === undefined) return undefined
+    if (!verdict) continue
     if (index > 0) {
       const prev = OUTPUT_CAPS[index - 1]!
-      if (await accepts(prev)) return prev
+      const prevVerdict = await accepts(prev)
+      if (prevVerdict === true) return prev
+      if (prevVerdict === undefined) return undefined
     }
     return candidate
   }
@@ -203,8 +237,9 @@ export async function probeClaude(
   deadline: number,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<ModelProbeOutcome> {
-  const ask = asker(root, key, '/v1/messages', 'anthropic', deadline, probeTimeoutMs, fetchImpl)
+  const ask = asker(root, key, '/v1/messages', 'anthropic', deadline, probeTimeoutMs, fetchImpl, signal)
   const ping = [{ role: 'user', content: PING_TEXT }]
   const availability = classifyClaudeAvailability(
     await ask({ model: id, max_tokens: 16, thinking: { type: 'disabled' }, messages: ping }),
@@ -217,7 +252,7 @@ export async function probeClaude(
       ...('reason' in availability ? { reason: availability.reason } : {}),
     }
   }
-  const cap = await largestCap(async (value) => (await ask({ model: id, max_tokens: value, messages: ping })).status === 200)
+  const cap = await largestCap(async (value) => classifyCapProbe(await ask({ model: id, max_tokens: value, messages: ping })))
   return {
     id,
     state: 'ok',
@@ -238,13 +273,15 @@ export async function probeResponses(
     probeOff = false,
     probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
     fetchImpl = fetch,
+    signal,
   }: {
     probeOff?: boolean
     probeTimeoutMs?: number
     fetchImpl?: typeof fetch
+    signal?: AbortSignal
   } = {},
 ): Promise<ModelProbeOutcome> {
-  const ask = asker(root, key, '/v1/responses', 'bearer', deadline, probeTimeoutMs, fetchImpl)
+  const ask = asker(root, key, '/v1/responses', 'bearer', deadline, probeTimeoutMs, fetchImpl, signal)
   const body = (effort: string, cap = 16) => ({
     model: id,
     input: PING_TEXT,
@@ -264,7 +301,7 @@ export async function probeResponses(
   const xhigh = classifyEffort(await ask(body('xhigh')), 'xhigh')
   const max = classifyEffort(await ask(body('max')), 'max')
   const off = probeOff ? classifyOff(await ask(body('none'))) : undefined
-  const cap = await largestCap(async (value) => (await ask(body('low', value))).status === 200)
+  const cap = await largestCap(async (value) => classifyCapProbe(await ask(body('low', value))))
   const verified = cap !== undefined && xhigh !== undefined && max !== undefined && (!probeOff || off !== undefined)
   const reason = !verified
     ? xhigh === undefined
@@ -295,19 +332,21 @@ export async function probeFamilyModel(
   deadline: number,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<ModelProbeOutcome> {
   switch (family.probeKind) {
     case 'claude':
-      return probeClaude(root, key, id, deadline, probeTimeoutMs, fetchImpl)
+      return probeClaude(root, key, id, deadline, probeTimeoutMs, fetchImpl, signal)
     case 'codex':
-      return probeResponses(root, key, id, deadline, classifyCodexAvailability, { probeTimeoutMs, fetchImpl })
+      return probeResponses(root, key, id, deadline, classifyCodexAvailability, { probeTimeoutMs, fetchImpl, signal })
     case 'rc-claude':
-      return probeResponses(root, key, id, deadline, classifyRcAvailability, { probeTimeoutMs, fetchImpl })
+      return probeResponses(root, key, id, deadline, classifyRcAvailability, { probeTimeoutMs, fetchImpl, signal })
     case 'rc-codex':
       return probeResponses(root, key, id, deadline, classifyRcAvailability, {
         probeOff: true,
         probeTimeoutMs,
         fetchImpl,
+        signal,
       })
   }
 }

@@ -2,8 +2,25 @@
  * DSH 请求消息、图像附件与工具结果 → ACP prompt / MCP tool result 序列化。
  * 合并原 prompt-transcript.ts 与 image-content.ts。
  */
-import type { ContentBlock as DshContentBlock, ImageBlock, RequestMessage, ToolSchema } from '@deepseek-ai/dsh-llm'
-import type { ImageAttachmentRef, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
+import {
+  IMAGE_OFFLOAD_REQUIRED_CODE,
+  LlmError,
+  offloadedImageText,
+  requiredImageOffload,
+} from '@deepseek-ai/dsh-llm'
+import type {
+  ContentBlock as DshContentBlock,
+  ImageAttachmentAccess,
+  ImageBlock,
+  RequestMessage,
+  ToolSchema,
+} from '@deepseek-ai/dsh-llm'
+import type {
+  ImageAttachmentRef,
+  ImageRequestTarget,
+  RequestImageAttachment,
+  StoredImageAttachment,
+} from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { agyLlmError, withAbort } from '../runtime/abort.js'
@@ -45,10 +62,27 @@ export const CURRENT_REQUEST_NOTICE_TEXT = [
   '请直接回应它；只有它明确要求继续时，才续做历史里未完成的工作。',
 ].join('\n')
 
-export type ImageReader = (ref: ImageAttachmentRef, signal?: AbortSignal) => Promise<StoredImageAttachment>
+export type LoadedImageResult = StoredImageAttachment | RequestImageAttachment
+
+export type ImageReader = (
+  ref: ImageAttachmentRef,
+  signal?: AbortSignal,
+  target?: ImageRequestTarget,
+) => Promise<LoadedImageResult>
+
+/** 单次 ACP `session/prompt` JSON-RPC 帧保留图片的最大 base64 字节预算（20 MiB，远低于 64 MiB NDJSON 帧上限）。 */
+export const DEFAULT_REQUEST_IMAGE_MAX_BASE64_BYTES = 20 * 1024 * 1024
+/** 单次 ACP `session/prompt` 保留图片的最大张数预算。 */
+export const DEFAULT_REQUEST_MAX_IMAGES = 20
 
 export interface ImageContentOptions {
   readImage?: ImageReader
+  resolveImageTarget?: (ref: ImageAttachmentRef) => ImageRequestTarget
+  resolveImageAccess?: (ref: ImageAttachmentRef) => ImageAttachmentAccess | undefined
+  maxRequestImageBytes?: number
+  maxRequestImages?: number
+  /** 完整请求历史（用于增量发送超图片预算时计算需从头部卸载的保留图片总数）。 */
+  fullMessages?: readonly RequestMessage[]
   supported: boolean
   signal?: AbortSignal
 }
@@ -125,13 +159,88 @@ export function encodeMessage(message: RequestMessage): string {
   return `${MESSAGE_OPEN_PREFIX}${message.role}${MESSAGE_OPEN_SUFFIX}${json}${MESSAGE_CLOSE}`
 }
 
-export function latestUserRequest(messages: readonly RequestMessage[]): RequestMessage | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
+function readMessageSourceKind(message: RequestMessage): string | undefined {
+  const source = (message as { readonly source?: { readonly kind?: unknown } }).source
+  return source && typeof source.kind === 'string' ? source.kind : undefined
+}
+
+/**
+ * 识别非人类直发的 `<system-reminder>` 环境/时钟注入或 `compact-checkpoint` 摘要锚点，
+ * 避免将其误选为当前回合主请求（同时允许 `subagent` / `send_message` / `goal` / `schedule` 等非 `'user'` 来源作为主请求）。
+ */
+export function isAuxiliaryUserInjection(message: RequestMessage): boolean {
+  if (message.role !== 'user') return false
+  const kind = readMessageSourceKind(message)
+  if (kind === undefined || kind === 'user') return false
+  if (kind === 'compact-checkpoint') return true
+  if (message.content.length === 0) return false
+  return message.content.every(
+    (block) =>
+      block.type === 'text'
+      && block.text.trim().startsWith('<system-reminder>')
+      && block.text.trim().endsWith('</system-reminder>'),
+  )
+}
+
+function findActiveTurnStartIndex(messages: readonly RequestMessage[]): number {
+  let cursor = messages.length - 1
+  while (cursor >= 0) {
+    const msg = messages[cursor]!
+    if (msg.role === 'system' || msg.role === 'developer' || isAuxiliaryUserInjection(msg)) {
+      cursor -= 1
+      continue
+    }
+    if (msg.role === 'tool') {
+      while (
+        cursor >= 0
+        && (
+          messages[cursor]!.role === 'tool'
+          || messages[cursor]!.role === 'system'
+          || messages[cursor]!.role === 'developer'
+          || isAuxiliaryUserInjection(messages[cursor]!)
+        )
+      ) {
+        cursor -= 1
+      }
+      while (cursor >= 0 && messages[cursor]!.role === 'assistant') {
+        cursor -= 1
+      }
+      continue
+    }
+    break
+  }
+  let boundary = cursor
+  while (boundary >= 0 && messages[boundary]!.role !== 'assistant' && messages[boundary]!.role !== 'tool') {
+    boundary -= 1
+  }
+  return boundary + 1
+}
+
+function pickUserRequestInRange(
+  messages: readonly RequestMessage[],
+  start: number,
+  end: number,
+): RequestMessage | undefined {
+  for (let index = end - 1; index >= start; index -= 1) {
     const message = messages[index]
     if (!message || message.role !== 'user') continue
-    const source = (message as { readonly source?: { readonly kind?: unknown } }).source
-    if (source === undefined || source.kind === 'user') return message
+    const kind = readMessageSourceKind(message)
+    if (kind === undefined || kind === 'user') return message
   }
+  for (let index = end - 1; index >= start; index -= 1) {
+    const message = messages[index]
+    if (!message || message.role !== 'user') continue
+    if (!isAuxiliaryUserInjection(message)) return message
+  }
+  return undefined
+}
+
+export function latestUserRequest(messages: readonly RequestMessage[]): RequestMessage | undefined {
+  if (messages.length === 0) return undefined
+  const activeStart = findActiveTurnStartIndex(messages)
+  const activeHit = pickUserRequestInRange(messages, activeStart, messages.length)
+  if (activeHit) return activeHit
+  if (activeStart > 0) return pickUserRequestInRange(messages, 0, activeStart)
   return undefined
 }
 
@@ -153,35 +262,106 @@ export function currentRequestBlock(messages: readonly RequestMessage[]): Conten
   ].join('\n'))
 }
 
-function buildHeaderBlocks(system: string | undefined, tools: readonly ToolSchema[]): ContentBlock[] {
+function buildHeaderBlocks(
+  system: string | undefined,
+  tools: readonly ToolSchema[],
+  includeToolPolicy = true,
+): ContentBlock[] {
   const blocks: ContentBlock[] = []
   if (system !== undefined && system !== '') {
     blocks.push(textBlock(`${SYSTEM_OPEN}${system}${SYSTEM_CLOSE}`))
   }
-  blocks.push(textBlock(`${POLICY_OPEN}${TOOL_POLICY_TEXT}${POLICY_CLOSE}`))
+  if (includeToolPolicy) {
+    blocks.push(textBlock(`${POLICY_OPEN}${TOOL_POLICY_TEXT}${POLICY_CLOSE}`))
+  }
   const signatures = renderToolSignatures(tools)
   if (signatures) blocks.push(textBlock(`${SIGNATURES_OPEN}${signatures}${SIGNATURES_CLOSE}`))
   return blocks
 }
 
-async function imageContent(block: ImageBlock, options: ImageContentOptions): Promise<ContentBlock> {
+interface ValidatedImagePayload {
+  readonly mimeType: string
+  readonly data: Uint8Array
+  readonly bytes: number
+}
+
+function isRequestImageVersion(value: LoadedImageResult): value is RequestImageAttachment {
+  return 'variantId' in value && 'attachment' in value && 'mediaType' in value
+}
+
+async function loadValidatedImage(
+  ref: ImageAttachmentRef,
+  options: ImageContentOptions,
+): Promise<ValidatedImagePayload> {
   if (options.signal?.aborted) throw agyLlmError('图像读取已取消', 'AGY_ABORTED')
-  if (block.offloaded) return textBlock('[此图像已由 DSH 卸载，本次没有发送图像像素。]')
   if (!options.supported || !options.readImage) {
     throw agyLlmError('当前 ACP 连接或 DSH 附件服务不支持图像读取，无法发送这张图片；请连接支持图像的 ACP 服务后重试', 'AGY_IMAGE_UNAVAILABLE')
   }
-  const stored = await withAbort(options.readImage(block.attachment, options.signal), options.signal, '图像读取已取消')
+  const target = options.resolveImageTarget?.(ref)
+  const loaded = await withAbort(
+    options.readImage(ref, options.signal, target),
+    options.signal,
+    '图像读取已取消',
+  )
+  if (isRequestImageVersion(loaded)) {
+    if (
+      loaded.attachment.attachmentId !== ref.attachmentId
+      || !(loaded.data instanceof Uint8Array)
+      || loaded.data.byteLength !== loaded.bytes
+      || loaded.data.byteLength === 0
+      || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(loaded.mediaType)
+    ) {
+      throw agyLlmError('DSH 附件请求投影结果与图像引用不一致，已停止发送', 'AGY_INVALID_IMAGE')
+    }
+    return {
+      mimeType: loaded.mediaType,
+      data: loaded.data,
+      bytes: loaded.bytes,
+    }
+  }
   if (
-    stored.ref.attachmentId !== block.attachment.attachmentId
-    || stored.ref.mediaType !== block.attachment.mediaType
-    || !(stored.data instanceof Uint8Array)
-    || stored.data.byteLength !== block.attachment.bytes
-    || stored.data.byteLength === 0
-    || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(stored.ref.mediaType)
+    loaded.ref.attachmentId !== ref.attachmentId
+    || loaded.ref.mediaType !== ref.mediaType
+    || !(loaded.data instanceof Uint8Array)
+    || loaded.data.byteLength !== ref.bytes
+    || loaded.data.byteLength === 0
+    || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(loaded.ref.mediaType)
   ) {
     throw agyLlmError('DSH 附件读取结果与图像引用不一致，已停止发送', 'AGY_INVALID_IMAGE')
   }
-  return { type: 'image', mimeType: stored.ref.mediaType, data: Buffer.from(stored.data).toString('base64') }
+  return {
+    mimeType: loaded.ref.mediaType,
+    data: loaded.data,
+    bytes: loaded.data.byteLength,
+  }
+}
+
+async function imageContent(
+  block: ImageBlock,
+  options: ImageContentOptions,
+  cache?: Map<string, ValidatedImagePayload>,
+): Promise<ContentBlock> {
+  if (options.signal?.aborted) throw agyLlmError('图像读取已取消', 'AGY_ABORTED')
+  if (block.offloaded) {
+    return textBlock(offloadedImageText(block.attachment, options.resolveImageAccess?.(block.attachment)))
+  }
+  const id = String(block.attachment.attachmentId)
+  let payload = cache?.get(id)
+  if (!payload) {
+    payload = await loadValidatedImage(block.attachment, options)
+    cache?.set(id, payload)
+  }
+  return { type: 'image', mimeType: payload.mimeType, data: Buffer.from(payload.data).toString('base64') }
+}
+
+function countRetainedImages(messages: readonly RequestMessage[]): number {
+  let count = 0
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === 'image' && block.offloaded !== true) count += 1
+    }
+  }
+  return count
 }
 
 async function appendMessageContent(
@@ -189,11 +369,48 @@ async function appendMessageContent(
   messages: readonly RequestMessage[],
   options: ImageContentOptions,
 ): Promise<void> {
+  const cache = new Map<string, ValidatedImagePayload>()
+  const sentRetainedCount = countRetainedImages(messages)
+  if (sentRetainedCount > 0) {
+    for (const message of messages) {
+      for (const block of message.content) {
+        if (block.type === 'image' && block.offloaded !== true) {
+          const id = String(block.attachment.attachmentId)
+          if (!cache.has(id)) {
+            cache.set(id, await loadValidatedImage(block.attachment, options))
+          }
+        }
+      }
+    }
+    const maxBytes = options.maxRequestImageBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BASE64_BYTES
+    const maxImages = options.maxRequestImages ?? DEFAULT_REQUEST_MAX_IMAGES
+    const full = options.fullMessages
+    const sentSet = full && full !== messages ? new Set(messages) : undefined
+    const orderedMessages = sentSet && full ? full.filter((m) => sentSet.has(m)) : messages
+    const offloadInSent = requiredImageOffload(
+      orderedMessages.length > 0 ? orderedMessages : messages,
+      { representation: 'base64', maxBytes, maxImages },
+      (block) => cache.get(String(block.attachment.attachmentId))?.bytes ?? block.attachment.bytes,
+    )
+    if (offloadInSent > 0) {
+      let offloadImages = offloadInSent
+      if (full && full !== messages) {
+        const totalRetained = countRetainedImages(full)
+        const priorRetained = Math.max(0, totalRetained - sentRetainedCount)
+        offloadImages = priorRetained + offloadInSent
+      }
+      throw new LlmError(
+        `Antigravity ACP 单次请求图片超出传输预算（上限 ${maxImages} 张 / ${maxBytes} base64 字节）；需卸载 ${offloadImages} 张较早图片后重试`,
+        IMAGE_OFFLOAD_REQUIRED_CODE,
+        { offloadImages },
+      )
+    }
+  }
   for (const message of messages) {
     if (options.signal?.aborted) throw agyLlmError('图像读取已取消', 'AGY_ABORTED')
     content.push(textBlock(encodeMessage(message)))
     for (const block of message.content) {
-      if (block.type === 'image') content.push(await imageContent(block, options))
+      if (block.type === 'image') content.push(await imageContent(block, options, cache))
       else if (block.type === 'file') throw agyLlmError('文件引用必须先由 DSH 投影为可读文本', 'AGY_UNSUPPORTED_CONTENT')
     }
   }
@@ -221,6 +438,8 @@ export interface FullPromptBudgetReport {
 export interface FullPromptOptions extends ImageContentOptions {
   /** 覆盖默认字节预算（测试用）；`Infinity` 关闭裁剪。 */
   byteBudget?: number
+  /** 是否注入 `<dsh-tool-policy>`（辅助标题/压缩请求为无工具一次性调用，传 `false` 避免误导模型调工具）。 */
+  includeToolPolicy?: boolean
   onBudget?: (report: FullPromptBudgetReport) => void
 }
 
@@ -266,7 +485,16 @@ export function fitMessagesToBudget(
   if (!Number.isFinite(budget) || originalBytes <= budget) return { messages: [...messages], report }
 
   const latest = latestUserRequest(messages)
-  const latestIndex = latest ? messages.lastIndexOf(latest) : messages.length
+  let latestIndex = latest ? messages.lastIndexOf(latest) : -1
+  if (latestIndex < 0) {
+    for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+      if (messages[idx] && messages[idx]!.role !== 'system') {
+        latestIndex = idx
+        break
+      }
+    }
+    if (latestIndex < 0) latestIndex = messages.length
+  }
   const working: (RequestMessage | undefined)[] = [...messages]
   const workingSizes = [...sizes]
   let total = originalBytes
@@ -325,7 +553,7 @@ export async function buildFullPrompt(
   tools: readonly ToolSchema[],
   options: FullPromptOptions,
 ): Promise<ContentBlock[]> {
-  const content = buildHeaderBlocks(system, tools)
+  const content = buildHeaderBlocks(system, tools, options.includeToolPolicy !== false)
   if (hasPriorConversation(messages)) {
     content.push(textBlock(`${HISTORY_OPEN}${HISTORY_NOTICE_TEXT}${HISTORY_CLOSE}`))
   }
@@ -334,7 +562,10 @@ export async function buildFullPrompt(
     .reduce((sum, block) => sum + (block.type === 'text' ? utf8Bytes(block.text) : 0), 0)
   const fitted = fitMessagesToBudget(messages, fixedBytes, options.byteBudget ?? FULL_PROMPT_BYTE_BUDGET)
   if (fitted.report.elidedToolResults > 0 || fitted.report.droppedMessages > 0) options.onBudget?.(fitted.report)
-  await appendMessageContent(content, fitted.messages, options)
+  await appendMessageContent(content, fitted.messages, {
+    ...options,
+    fullMessages: options.fullMessages ?? messages,
+  })
   if (current) content.push(current)
   return content
 }

@@ -86,6 +86,8 @@ function parseJsUnicodeEscape(source: string, index: number): { cp: number; end:
   return { cp: Number.parseInt(hex, 16), end: index + 5 }
 }
 
+const RE2_COMPAT_ALNUM_ESCAPES = new Set(['d', 'D', 's', 'S', 'w', 'W', 't', 'n', 'v', 'f', 'r'])
+
 /**
  * 将 ECMA-262 正则改写为 Go RE2 兼容正则；无法安全表达时返回 `undefined`。
  */
@@ -100,6 +102,7 @@ export function sanitizeRe2Pattern(source: string): string | undefined {
 
   let out = ''
   let inCharClass = false
+  let charClassContentStart = -1
   let parenDepth = 0
 
   for (let i = 0; i < source.length; i += 1) {
@@ -168,6 +171,37 @@ export function sanitizeRe2Pattern(source: string): string | undefined {
         i += 1
         continue
       }
+      // \xHH 或 \x{H...}：校验合法十六进制，拦截 JS Annex B 把非法 \xZZ 当字面量的行为
+      if (next === 'x') {
+        if (source[i + 2] === '{') {
+          const close = source.indexOf('}', i + 3)
+          if (close === -1 || close === i + 3) return undefined
+          const hex = source.slice(i + 3, close)
+          if (!/^[0-9a-fA-F]{1,6}$/.test(hex)) return undefined
+          const cp = Number.parseInt(hex, 16)
+          if (!Number.isFinite(cp) || cp > 0x10ffff) return undefined
+          out += emitRe2Hex(cp)
+          i = close
+          continue
+        }
+        const hex = source.slice(i + 2, i + 4)
+        if (!/^[0-9a-fA-F]{2}$/.test(hex)) return undefined
+        out += `\\x${hex}`
+        i += 3
+        continue
+      }
+      // \b / \B 在字符类 [...] 内外语义不同：JS [\b] 是退格 U+0008，而 Go RE2 在 [...] 内拒编 \b / \B
+      if (next === 'b' || next === 'B') {
+        if (inCharClass) {
+          if (next === 'B') return undefined
+          out += '\\x08'
+          i += 1
+          continue
+        }
+        out += ch + next
+        i += 1
+        continue
+      }
       // Unicode 属性转义 \p{...} / \P{...}：RE2 不支持带 `=` 的 JS 写法（如 \p{Script=Han}）与部分 Emoji 属性
       if (next === 'p' || next === 'P') {
         if (source[i + 2] !== '{') return undefined
@@ -181,6 +215,10 @@ export function sanitizeRe2Pattern(source: string): string | undefined {
         i = close
         continue
       }
+      // 其它 ASCII 字母/数字转义：Go RE2 对任何未知字母/数字转义（如 \R, \h, \X, \e, \N 等）均报编译错误
+      if (/[0-9A-Za-z]/.test(next) && !RE2_COMPAT_ALNUM_ESCAPES.has(next)) {
+        return undefined
+      }
 
       out += ch + next
       i += 1
@@ -188,14 +226,28 @@ export function sanitizeRe2Pattern(source: string): string | undefined {
     }
 
     if (inCharClass) {
-      if (ch === ']') inCharClass = false
+      if (ch === ']') {
+        if (i === charClassContentStart) {
+          out += '\\]'
+          continue
+        }
+        inCharClass = false
+        charClassContentStart = -1
+      }
       out += ch
       continue
     }
 
     if (ch === '[') {
       inCharClass = true
-      out += ch
+      if (source[i + 1] === '^') {
+        out += '[^'
+        i += 1
+        charClassContentStart = i + 1
+      } else {
+        out += '['
+        charClassContentStart = i + 1
+      }
       continue
     }
 
@@ -511,8 +563,14 @@ function expandNode(
     const nonNull = recordBranches.filter((b) => !isNullSchema(b))
 
     // 可空单分支：[T, null] -> type: [T, "null"]
-    if (nullCount > 0 && nonNull.length === 1) {
-      const sole = nonNull[0]!
+    const sole = nonNull[0]
+    const soleHasExplicitType = Boolean(
+      sole && (
+        typeof sole.type === 'string'
+        || (Array.isArray(sole.type) && sole.type.some((t) => typeof t === 'string'))
+      ),
+    )
+    if (nullCount > 0 && nonNull.length === 1 && sole && soleHasExplicitType) {
       const ownDesc = typeof out.description === 'string' ? out.description : undefined
       delete out[comboKey]
       const merged: JsonRecord = { ...sole, ...out }
@@ -521,6 +579,9 @@ function expandNode(
       } else if (Array.isArray(sole.type)) {
         const list = sole.type.filter((t): t is string => typeof t === 'string')
         merged.type = list.includes('null') ? list : [...list, 'null']
+      }
+      if (Array.isArray(merged.enum) && !merged.enum.includes(null)) {
+        merged.enum = [...merged.enum, null]
       }
       if (ownDesc) merged.description = ownDesc
       for (const k of Object.keys(out)) delete out[k]

@@ -7,6 +7,40 @@ import { randomUUID } from 'node:crypto'
 import { homedir as osHomedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
+const TRANSIENT_FS_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+function isTransientRenameError(error: unknown): boolean {
+  const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code) : ''
+  return TRANSIENT_FS_CODES.has(code)
+}
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  const delays = [15, 30, 60]
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to)
+      return
+    } catch (error) {
+      if (attempt >= delays.length || !isTransientRenameError(error)) throw error
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]))
+    }
+  }
+}
+
+function renameSyncWithRetry(from: string, to: string): void {
+  const delays = [10, 25, 50]
+  const sab = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : undefined
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (error) {
+      if (attempt >= delays.length || !isTransientRenameError(error)) throw error
+      if (sab) Atomics.wait(sab, 0, 0, delays[attempt])
+    }
+  }
+}
+
 export async function writeAtomicText(filePath: string, content: string, mode = 0o600): Promise<void> {
   const dir = dirname(filePath)
   const temp = join(dir, `.${basename(filePath)}.${process.pid}.${randomUUID()}.tmp`)
@@ -20,7 +54,7 @@ export async function writeAtomicText(filePath: string, content: string, mode = 
     } finally {
       await handle.close()
     }
-    await rename(temp, filePath)
+    await renameWithRetry(temp, filePath)
     ownsTemp = false
   } finally {
     if (ownsTemp) await unlink(temp).catch(() => undefined)
@@ -54,7 +88,7 @@ export function writeAtomicJsonSync(filePath: string, payload: unknown, mode = 0
   try {
     writeFileSync(temp, body, { encoding: 'utf8', mode, flag: 'wx' })
     JSON.parse(readFileSync(temp, 'utf8'))
-    renameSync(temp, filePath)
+    renameSyncWithRetry(temp, filePath)
   } catch (error) {
     try { rmSync(temp, { force: true }) } catch { /* preserve original error */ }
     throw error

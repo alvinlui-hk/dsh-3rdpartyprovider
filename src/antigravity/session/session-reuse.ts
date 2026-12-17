@@ -298,6 +298,23 @@ export function incrementalMessages(
     message.role === 'user' && (messageSourceKind(message) === undefined || messageSourceKind(message) === 'user'),
   )
   if (latestUser >= 0 && latestUser < result.length - 1) result.push(...result.splice(latestUser, 1))
+  else if (latestUser < 0) {
+    const latestTurnDriver = result.findLastIndex((message) => {
+      if (message.role !== 'user') return false
+      const kind = messageSourceKind(message)
+      if (kind === 'compact-checkpoint') return false
+      const isReminder = message.content.length > 0 && message.content.every(
+        (block) =>
+          block.type === 'text'
+          && block.text.trim().startsWith('<system-reminder>')
+          && block.text.trim().endsWith('</system-reminder>'),
+      )
+      return !isReminder
+    })
+    if (latestTurnDriver >= 0 && latestTurnDriver < result.length - 1) {
+      result.push(...result.splice(latestTurnDriver, 1))
+    }
+  }
   return result
 }
 

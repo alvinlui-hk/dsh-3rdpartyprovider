@@ -38,11 +38,12 @@ import type { HostContextLike, LlmServiceLike, ProviderBackend } from './backend
 import type { CatalogStore } from './catalog-store.js'
 import { normalizeKey, redact, StarapiError } from './errors.js'
 import { FAMILIES, rootFor } from './families.js'
-import type { BuiltModelEntry, FamilyDefinition, StoredModelLike } from './families.js'
+import type { BuiltModelEntry, FamilyDefinition, StoredModelLike, StoredProviderProfile } from './families.js'
+import { MODELS_DEV_SNAPSHOT } from './models-dev-snapshot.js'
 import { ModelsDevSource } from './model-specs.js'
 import type { ModelSpecSource } from './model-specs.js'
 import { countSpecFillNow, planCatalogModels, planSpecFill, scanCatalogModels, unsupportedConfiguredIds } from './catalog-providers.js'
-import { planSupports } from './families.js'
+import { isCatalogModelSupported } from './families.js'
 import { PlanController } from './plan-controller.js'
 import {
   deleteGrokCredential,
@@ -142,6 +143,9 @@ export class ThirdPartyController {
   private _syncTimer: ReturnType<typeof setTimeout> | undefined
   private _syncTrigger: SyncTrigger = 'volatile'
   private readonly _lastSync: Partial<Record<GroupId, GroupSyncRecord>> = {}
+  private readonly _jobControllers: Partial<Record<GroupId, AbortController>> = {}
+  private readonly _volatileDeferredGroups = new Set<GroupId>()
+  private _disposed = false
 
   constructor(options: ControllerOptions) {
     this._ctx = options.ctx
@@ -150,7 +154,7 @@ export class ThirdPartyController {
     this._config = options.config
     this._fetchImpl = options.fetchImpl ?? fetch
     this._antigravity = options.antigravity
-    this._specs = options.specs ?? new ModelsDevSource({ cachePath: null })
+    this._specs = options.specs ?? new ModelsDevSource({ cachePath: null, offline: true, snapshot: MODELS_DEV_SNAPSHOT })
   }
 
   get antigravity(): AntigravityHostController | undefined {
@@ -167,8 +171,44 @@ export class ThirdPartyController {
 
   private _plans?: PlanController
 
-  private resolveRoot(family: FamilyDefinition): string {
-    return rootFor(family, this._config)
+  private resolveRoot(family: FamilyDefinition, profile?: StoredProviderProfile): string {
+    return rootFor(family, this._config, profile?.baseURL)
+  }
+
+  /**
+   * Build a synthetic profile view combining `liveProfile` metadata with `CatalogStore` (which
+   * retains hidden models omitted from `llm-pi-ai`). Prevents scans, spec-fills, and prunes on
+   * `catalog-key` providers from losing or re-adding hidden user-tuned models.
+   */
+  private hydratedCatalogProfile(
+    group: GroupId,
+    liveProfile: StoredProviderProfile | undefined,
+  ): StoredProviderProfile | undefined {
+    const allModels = this._catalog.hydrateFromProfile(group, liveProfile)
+    if (!liveProfile && allModels.length === 0) return undefined
+    if (liveProfile?.modelOverrides && Object.keys(liveProfile.modelOverrides).length > 0) {
+      return liveProfile
+    }
+    if (liveProfile && liveProfile.models !== undefined && !Array.isArray(liveProfile.models)) {
+      return liveProfile
+    }
+    return { ...(liveProfile ?? {}), models: allModels }
+  }
+
+  /** Serialize backend/catalog mutations behind the same FIFO tail as `syncVolatileConfig`. */
+  private enqueueMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this._syncTail.then(fn)
+    this._syncTail = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+
+  private flushDeferredVolatileIfNeeded(group: GroupId): void {
+    if (this._volatileDeferredGroups.delete(group) && !this._disposed) {
+      this.scheduleVolatileSync(0, 'volatile')
+    }
   }
 
   private hiddenSet(): Set<string> {
@@ -215,14 +255,14 @@ export class ThirdPartyController {
 
   async getGroupState(group: GroupId): Promise<GroupStateView> {
     const family = FAMILIES[group]
+    const profile = this._backend.readProfile(family)
     let root: string
     try {
-      root = this.resolveRoot(family)
+      root = this.resolveRoot(family, profile)
     } catch {
       // Never let a malformed custom URL in volatile settings crash getAllStates() and lock out Settings UI.
       root = family.defaultRoot
     }
-    const profile = this._backend.readProfile(family)
     const allCatalogModels = this._catalog.hydrateFromProfile(group, profile)
     const savedCatalog = this._catalog.get(group)
     const hidden = this.hiddenSet()
@@ -265,7 +305,7 @@ export class ThirdPartyController {
     // can describe. Counted from memory only: this runs on every state refresh and must never
     // wait on a models.dev fetch (undefined = source still loading, the UI shows no button yet).
     const specFillPending = family.authKind === 'catalog-key'
-      ? countSpecFillNow(family, profile, this._specs)
+      ? countSpecFillNow(family, { ...(profile ?? {}), models: allCatalogModels }, this._specs)
       : 0
 
     return {
@@ -346,14 +386,14 @@ export class ThirdPartyController {
         },
       })
       .then(async (outcome) => {
-        if (this._grokAttempt !== next) return
+        if (this._disposed || this._grokAttempt !== next) return
         if (outcome.status !== 'authorized') {
           next.status = outcome.status === 'cancelled' ? 'cancelled' : 'failed'
           return
         }
         next.status = 'authorized'
         this.invalidateUsageCache('xai')
-        if (!this._jobs['grok-xai'].running) {
+        if (!this._disposed && !this._jobs['grok-xai'].running) {
           try {
             await this.startConnect('grok-xai')
           } catch (err) {
@@ -394,29 +434,35 @@ export class ThirdPartyController {
   }
 
   async startConnect(group: GroupId, rawKey?: string): Promise<GroupStateView> {
+    if (this._disposed) throw new StarapiError('BUSY', 'controller is disposed')
     const family = FAMILIES[group]
     if (this._jobs[group].running) {
       throw new StarapiError('BUSY', 'a connect run is already in progress')
     }
+    const jobController = new AbortController()
+    this._jobControllers[group] = jobController
     if (family.authKind === 'oauth') {
       this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
       this._catalog.clearReport(group)
       this.invalidateUsageCache(family.gateway)
-      void this.runGrokConnectJob(family)
+      void this.runGrokConnectJob(family, jobController.signal)
       return this.getGroupState(group)
     }
     if (family.authKind === 'catalog-key') {
       this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
-      this._catalog.clearReport(group)
+      // Keep the last successful scan report: it is the trusted live-ID set used by the
+      // supported-model check and the prune allow-list. Clearing it up-front meant a failed scan
+      // (network / no key / timeout) left `report = null`, so every Day-0 model outside the static
+      // plan list looked unsupported and became prunable. `setConnected` replaces it on success.
       this.invalidateUsageCache(family.gateway)
-      void this.runCatalogConnectJob(family)
+      void this.runCatalogConnectJob(family, jobController.signal)
       return this.getGroupState(group)
     }
     const typedKey = rawKey === undefined || rawKey === null || rawKey === '' ? undefined : normalizeKey(rawKey)
     this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
     this._catalog.clearReport(group)
     this.invalidateUsageCache(family.gateway)
-    void this.runConnectJob(family, typedKey)
+    void this.runConnectJob(family, typedKey, jobController.signal)
     return this.getGroupState(group)
   }
 
@@ -425,7 +471,7 @@ export class ThirdPartyController {
    * **append** only the IDs the route does not already declare. Existing model objects — which may
    * carry the user's hand-tuned `reasoningEfforts` / `compat` — are never rewritten.
    */
-  private async runCatalogConnectJob(family: FamilyDefinition): Promise<void> {
+  private async runCatalogConnectJob(family: FamilyDefinition, signal: AbortSignal): Promise<void> {
     const update = (patch: Partial<GroupJobView>): void => {
       this._jobs[family.id] = { ...this._jobs[family.id], ...patch }
     }
@@ -438,60 +484,69 @@ export class ThirdPartyController {
         throw new StarapiError('NO_KEY', `no ${family.keyRef} is stored; add the provider key in DSH first`)
       }
       keyForRedaction = key
+      if (this._disposed || signal.aborted) return
 
       update({ phase: 'models', done: 0, total: 0 })
-      const root = this.resolveRoot(family)
+      const initialProfile = this._backend.readProfile(family)
+      const root = this.resolveRoot(family, initialProfile)
       const { ids, skipped } = await scanCatalogModels(family, root, key, this._fetchImpl)
+      if (this._disposed || signal.aborted) return
       update({ done: ids.length, total: ids.length })
 
-      const liveProfile = this._backend.readProfile(family)
-      const plan = await planCatalogModels(family, liveProfile, ids, this._specs)
-      if (plan.refusal) {
-        throw new StarapiError(
-          'CATALOG_UNSAFE',
-          plan.refusal === 'model-overrides'
-            ? 'this route has modelOverrides; review them in DSH before scanning'
-            : 'this route has a non-array models value; nothing was changed',
-        )
-      }
-
       update({ phase: 'saving' })
-      const report: ConnectReportView = {
-        at: Date.now(),
-        models: ids.map((id) => ({ id, verified: true, maxTokens: 0 })),
-        dropped: [],
-        skipped,
-        upstreamDown: false,
-      }
-
-      // Keep the catalog in sync for hiddenModels bookkeeping, but write the append-only plan.
-      const catalogModels = plan.value as BuiltModelEntry[]
-      this._catalog.setConnected(family.id, catalogModels, report, liveProfile)
-
-      if (plan.added.length > 0) {
-        const hidden = this.hiddenSet()
-        const visible = plan.value.filter(
-          (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
-        )
-        if (visible.length === 0) {
-          this.recordSync(family.id, 'rpc', 'skipped:catalog-protected', {
-            visible: 0,
-            total: plan.value.length,
-          })
-        } else {
-          await this._backend.writeModels(family, root, visible, liveProfile)
+      const added = await this.enqueueMutation(async () => {
+        if (this._disposed || signal.aborted) return [] as string[]
+        const liveProfile = this._backend.readProfile(family)
+        const hydrated = this.hydratedCatalogProfile(family.id, liveProfile)
+        const plan = await planCatalogModels(family, hydrated, ids, this._specs)
+        if (plan.refusal) {
+          throw new StarapiError(
+            'CATALOG_UNSAFE',
+            plan.refusal === 'model-overrides'
+              ? 'this route has modelOverrides; review them in DSH before scanning'
+              : 'this route has a non-array models value; nothing was changed',
+          )
         }
-      }
+        const report: ConnectReportView = {
+          at: Date.now(),
+          models: ids.map((id) => ({ id, verified: true, maxTokens: 0 })),
+          dropped: [],
+          skipped,
+          upstreamDown: false,
+        }
+        const catalogModels = plan.value as BuiltModelEntry[]
+        this._catalog.setConnected(family.id, catalogModels, report, liveProfile)
+
+        if (plan.added.length > 0) {
+          const hidden = this.hiddenSet()
+          const visible = plan.value.filter(
+            (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
+          )
+          if (visible.length === 0) {
+            this.recordSync(family.id, 'rpc', 'skipped:catalog-protected', {
+              visible: 0,
+              total: plan.value.length,
+            })
+          } else {
+            await this._backend.writeModels(family, this.resolveRoot(family, liveProfile), visible, liveProfile)
+          }
+        }
+        return plan.added
+      })
 
       this.invalidateUsageCache(family.gateway)
       update({
         running: false,
         phase: 'done',
         error: null,
-        detail: plan.added.length > 0 ? `added: ${plan.added.join(', ')}` : 'already up to date',
+        detail: added.length > 0 ? `added: ${added.join(', ')}` : 'already up to date',
         finishedAt: Date.now(),
       })
     } catch (error) {
+      if (this._disposed || signal.aborted) {
+        update({ running: false, phase: 'idle', error: null, detail: null, finishedAt: Date.now() })
+        return
+      }
       const secrets = keyForRedaction ? [keyForRedaction] : []
       const detail = error instanceof StarapiError ? redact(error.detail, secrets) : redact(error, secrets)
       this._ctx.logger?.warn?.(`starapi: ${family.id} catalog scan failed: ${detail}`)
@@ -502,10 +557,15 @@ export class ThirdPartyController {
         detail,
         finishedAt: Date.now(),
       })
+    } finally {
+      if (this._jobControllers[family.id]?.signal === signal) {
+        delete this._jobControllers[family.id]
+      }
+      this.flushDeferredVolatileIfNeeded(family.id)
     }
   }
 
-  private async runGrokConnectJob(family: FamilyDefinition): Promise<void> {
+  private async runGrokConnectJob(family: FamilyDefinition, signal: AbortSignal): Promise<void> {
     const update = (patch: Partial<GroupJobView>): void => {
       this._jobs[family.id] = { ...this._jobs[family.id], ...patch }
     }
@@ -515,6 +575,7 @@ export class ThirdPartyController {
       update({ phase: 'key' })
       const token = await resolveGrokAccessToken(this._ctx, this._fetchImpl)
       tokenForRedaction = token
+      if (this._disposed || signal.aborted) return
 
       update({ phase: 'models', done: 0, total: 0 })
       // Seed from the stored catalog so a sparse/failed detail call cannot erase known tiers.
@@ -526,6 +587,7 @@ export class ThirdPartyController {
         (done, total) => update({ done, total }),
         previousEntries,
       )
+      if (this._disposed || signal.aborted) return
 
       update({ phase: 'saving' })
       const report: ConnectReportView = {
@@ -540,17 +602,24 @@ export class ThirdPartyController {
         upstreamDown: false,
       }
 
-      const existingProfile = this._backend.readProfile(family)
-      this._catalog.setConnected(family.id, entries, report, existingProfile)
+      await this.enqueueMutation(async () => {
+        if (this._disposed || signal.aborted) return
+        const existingProfile = this._backend.readProfile(family)
+        this._catalog.setConnected(family.id, entries, report, existingProfile)
 
-      const root = this.resolveRoot(family)
-      const hidden = this.hiddenSet()
-      const visible = entries.filter((entry) => !hidden.has(modelHideKey(family.providerId, entry.id)))
-      await this._backend.writeModels(family, root, visible, this._catalog.get(family.id)?.preservedProfile)
+        const root = this.resolveRoot(family)
+        const hidden = this.hiddenSet()
+        const visible = entries.filter((entry) => !hidden.has(modelHideKey(family.providerId, entry.id)))
+        await this._backend.writeModels(family, root, visible, this._catalog.get(family.id)?.preservedProfile)
+      })
 
       this.invalidateUsageCache(family.gateway)
       update({ running: false, phase: 'done', error: null, detail: null, finishedAt: Date.now() })
     } catch (error) {
+      if (this._disposed || signal.aborted) {
+        update({ running: false, phase: 'idle', error: null, detail: null, finishedAt: Date.now() })
+        return
+      }
       const secrets = tokenForRedaction ? [tokenForRedaction] : []
       const detail = error instanceof StarapiError ? redact(error.detail, secrets) : redact(error, secrets)
       this._ctx.logger?.warn?.(`starapi: ${family.id} sync failed: ${detail}`)
@@ -561,10 +630,15 @@ export class ThirdPartyController {
         detail,
         finishedAt: Date.now(),
       })
+    } finally {
+      if (this._jobControllers[family.id]?.signal === signal) {
+        delete this._jobControllers[family.id]
+      }
+      this.flushDeferredVolatileIfNeeded(family.id)
     }
   }
 
-  private async runConnectJob(family: FamilyDefinition, typedKey: string | undefined): Promise<void> {
+  private async runConnectJob(family: FamilyDefinition, typedKey: string | undefined, signal: AbortSignal): Promise<void> {
     const update = (patch: Partial<GroupJobView>): void => {
       this._jobs[family.id] = { ...this._jobs[family.id], ...patch }
     }
@@ -574,10 +648,12 @@ export class ThirdPartyController {
       const key = typedKey ?? (await this.storedKey(family))
       keyForRedaction = key
       if (key === undefined) throw new StarapiError('NO_KEY', 'no key was given and none is stored')
+      if (this._disposed || signal.aborted) return
 
       const root = this.resolveRoot(family)
       update({ phase: 'key' })
-      const listed = await listModels(family, root, key, this._fetchImpl)
+      const listed = await listModels(family, root, key, this._fetchImpl, signal)
+      if (this._disposed || signal.aborted) return
       if (typedKey !== undefined) {
         await this._ctx.credentials.set(family.keyRef, typedKey)
       }
@@ -594,10 +670,11 @@ export class ThirdPartyController {
       const deadline = Date.now() + budgetMs
 
       const probes = await mapLimit(listed.ids, PROBE_CONCURRENCY, async (id) => {
-        const outcome = await probeFamilyModel(family, root, key, id, deadline, probeTimeoutMs, this._fetchImpl)
+        const outcome = await probeFamilyModel(family, root, key, id, deadline, probeTimeoutMs, this._fetchImpl, signal)
         update({ done: this._jobs[family.id].done + 1 })
         return outcome
       })
+      if (this._disposed || signal.aborted) return
 
       if (probes.some((probe) => probe.state === 'auth')) {
         throw new StarapiError('KEY_INVALID', `${family.displayName} refused the key on a model call`)
@@ -608,7 +685,18 @@ export class ThirdPartyController {
       }
 
       update({ phase: 'saving' })
-      const entries = kept.map(family.entry)
+      // Preserve previously verified catalog capabilities when a re-probe hits a transient outage
+      // (`probe.state === 'unknown'`), matching Grok's `previousEntries` protection.
+      const previousById = new Map(
+        ((this._catalog.get(family.id)?.models ?? []) as BuiltModelEntry[]).map((entry) => [entry.id, entry]),
+      )
+      const entries = kept.map((probe) => {
+        if (probe.state === 'unknown') {
+          const prev = previousById.get(probe.id)
+          if (prev) return prev
+        }
+        return family.entry(probe)
+      })
       const report: ConnectReportView = {
         at: Date.now(),
         models: kept.map((probe, idx) => ({
@@ -622,16 +710,23 @@ export class ThirdPartyController {
         upstreamDown: kept.every((probe) => probe.state === 'unknown'),
       }
 
-      const existingProfile = this._backend.readProfile(family)
-      this._catalog.setConnected(family.id, entries, report, existingProfile)
+      await this.enqueueMutation(async () => {
+        if (this._disposed || signal.aborted) return
+        const existingProfile = this._backend.readProfile(family)
+        this._catalog.setConnected(family.id, entries, report, existingProfile)
 
-      const hidden = this.hiddenSet()
-      const visible = entries.filter((entry) => !hidden.has(modelHideKey(family.providerId, entry.id)))
-      await this._backend.writeModels(family, root, visible, this._catalog.get(family.id)?.preservedProfile)
+        const hidden = this.hiddenSet()
+        const visible = entries.filter((entry) => !hidden.has(modelHideKey(family.providerId, entry.id)))
+        await this._backend.writeModels(family, root, visible, this._catalog.get(family.id)?.preservedProfile)
+      })
 
       this.invalidateUsageCache(family.gateway)
       update({ running: false, phase: 'done', error: null, detail: null, finishedAt: Date.now() })
     } catch (error) {
+      if (this._disposed || signal.aborted) {
+        update({ running: false, phase: 'idle', error: null, detail: null, finishedAt: Date.now() })
+        return
+      }
       const secrets = keyForRedaction ? [keyForRedaction] : []
       const detail = error instanceof StarapiError ? redact(error.detail, secrets) : redact(error, secrets)
       this._ctx.logger?.warn?.(`starapi: ${family.id} connect failed: ${detail}`)
@@ -642,6 +737,11 @@ export class ThirdPartyController {
         detail,
         finishedAt: Date.now(),
       })
+    } finally {
+      if (this._jobControllers[family.id]?.signal === signal) {
+        delete this._jobControllers[family.id]
+      }
+      this.flushDeferredVolatileIfNeeded(family.id)
     }
   }
 
@@ -673,10 +773,16 @@ export class ThirdPartyController {
       return {
         ...base,
         status: 'error',
+        planUsage: null,
         error: { code: view.error ?? 'PLAN_NO_USAGE', detail: view.error ?? 'no quota returned' },
       }
     }
-    return { ...base, status: 'ok', subscription: usage as unknown as GrokSubscriptionUsageView }
+    return {
+      ...base,
+      status: 'ok',
+      planUsage: usage,
+      subscription: usage as unknown as GrokSubscriptionUsageView,
+    }
   }
 
   /**
@@ -689,33 +795,42 @@ export class ThirdPartyController {
       throw new StarapiError('CATALOG_PROTECTED', 'only built-in catalog providers support spec filling')
     }
     if (this._jobs[group].running) throw new StarapiError('BUSY', 'a connect run is in progress')
-    const profile = this._backend.readProfile(family)
-    const { value, filled, effortFilled } = await planSpecFill(family, profile, this._specs)
-    if (filled.length === 0 && effortFilled.length === 0) return this.getGroupState(group)
+    this._jobs[group] = { ...this._jobs[group], running: true, phase: 'saving' }
+    try {
+      await this.enqueueMutation(async () => {
+        const profile = this._backend.readProfile(family)
+        const hydrated = this.hydratedCatalogProfile(group, profile)
+        if (this._disposed) return
+        const { value, filled, effortFilled } = await planSpecFill(family, hydrated, this._specs)
+        if (this._disposed || (filled.length === 0 && effortFilled.length === 0)) return
 
-    const hidden = this.hiddenSet()
-    const visible = value.filter(
-      (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
-    )
-    if (visible.length === 0) {
-      throw new StarapiError(
-        'CATALOG_PROTECTED',
-        `${family.displayName} is a built-in DSH provider; unhide at least one model before updating its route`,
-      )
+        const hidden = this.hiddenSet()
+        const visible = value.filter(
+          (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
+        )
+        if (visible.length === 0) {
+          throw new StarapiError(
+            'CATALOG_PROTECTED',
+            `${family.displayName} is a built-in DSH provider; unhide at least one model before updating its route`,
+          )
+        }
+        await this._backend.writeModels(family, this.resolveRoot(family, profile), visible, profile)
+        // Refresh the cached rows too (including hidden ones), otherwise unhiding later restores bare rows.
+        const current = this._catalog.get(group)
+        if (current || value.length > visible.length) {
+          this._catalog.setConnected(
+            group,
+            value as BuiltModelEntry[],
+            current?.report ?? { at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false },
+            profile,
+          )
+        }
+        this._ctx.logger?.info?.(`starapi: filled specs for ${filled.length} model(s), effort ladders for ${effortFilled.length} on ${family.providerId}`)
+      })
+    } finally {
+      this._jobs[group] = { ...this._jobs[group], running: false, phase: this._jobs[group].phase === 'saving' ? 'idle' : this._jobs[group].phase }
+      this.flushDeferredVolatileIfNeeded(group)
     }
-    await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
-    // Refresh the cached rows too, otherwise the Models tab keeps showing the bare version.
-    const current = this._catalog.get(group)
-    if (current) {
-      const byId = new Map(value.map((m) => [m?.id as string, m]))
-      this._catalog.setConnected(
-        group,
-        current.models.map((m) => byId.get(m.id as string) ?? m) as BuiltModelEntry[],
-        current.report ?? { at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false },
-        profile,
-      )
-    }
-    this._ctx.logger?.info?.(`starapi: filled specs for ${filled.length} model(s), effort ladders for ${effortFilled.length} on ${family.providerId}`)
     return this.getGroupState(group)
   }
 
@@ -730,63 +845,78 @@ export class ThirdPartyController {
       throw new StarapiError('CATALOG_PROTECTED', 'only built-in catalog providers support pruning')
     }
     if (this._jobs[group].running) throw new StarapiError('BUSY', 'a connect run is in progress')
-    const profile = this._backend.readProfile(family)
-    const raw = Array.isArray(profile?.models) ? profile!.models! : []
-    const catalogRows = this._catalog.get(group)?.models ?? []
+    this._jobs[group] = { ...this._jobs[group], running: true, phase: 'saving' }
+    try {
+      await this.enqueueMutation(async () => {
+        if (this._disposed) return
+        const profile = this._backend.readProfile(family)
+        const raw = Array.isArray(profile?.models) ? profile!.models! : []
+        const allModels = this._catalog.hydrateFromProfile(group, profile)
+        const liveReportIds = new Set(
+          (this._catalog.get(group)?.report?.models ?? []).map((m) => m.id),
+        )
 
-    // The route may already be correct while the catalog still holds stale rows (an earlier prune
-    // removed them from the route only). Considering the profile alone would make such leftovers
-    // impossible to clear, so the allow-list spans both sources.
-    const allowed = new Set<string>([
-      ...unsupportedConfiguredIds(family, profile),
-      ...catalogRows
-        .map((m) => (typeof m?.id === 'string' ? m.id : ''))
-        .filter((id) => id.length > 0 && !planSupports(family.id, id)),
-    ])
-    const target = new Set(ids.filter((id) => allowed.has(id)))
-    if (target.size === 0) return this.getGroupState(group)
+        // The route may already be correct while the catalog still holds stale rows (an earlier prune
+        // removed them from the route only). Considering the profile alone would make such leftovers
+        // impossible to clear, so the allow-list spans both sources.
+        const allowed = new Set<string>([
+          ...unsupportedConfiguredIds(family, profile, liveReportIds),
+          ...allModels
+            .map((m) => (typeof m?.id === 'string' ? m.id : ''))
+            .filter((id) => id.length > 0 && !isCatalogModelSupported(family.id, id, liveReportIds)),
+        ])
+        const target = new Set(ids.filter((id) => allowed.has(id)))
+        if (target.size === 0) return
 
-    const kept = raw.filter((m) => !(typeof m?.id === 'string' && target.has(m.id)))
-    const hidden = this.hiddenSet()
-    const visible = kept.filter(
-      (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
-    )
-    // Only rewrite the route when it actually still contains a targeted row.
-    if (kept.length !== raw.length) {
-      if (kept.length === 0) {
-        // Every custom model was off-plan: drop only `profile.models` so DSH falls back to its built-in
-        // catalog while keeping the user's `apiKeyEnv`, `compat`, and `headers` untouched.
-        if (typeof this._backend.clearProfileModels === 'function') {
-          await this._backend.clearProfileModels(family)
-        } else {
+        const keptProfileRows = raw.filter((m) => !(typeof m?.id === 'string' && target.has(m.id)))
+        const keptAllRows = allModels.filter((m) => !(typeof m?.id === 'string' && target.has(m.id)))
+        const hidden = this.hiddenSet()
+        const visible = keptAllRows.filter(
+          (m) => typeof m?.id === 'string' && !hidden.has(modelHideKey(family.providerId, m.id)),
+        )
+        // Guard before mutating catalog or profile: if supported models still exist (e.g. hidden in
+        // CatalogStore) but none are visible, refuse rather than clearing `profile.models` and
+        // accidentally exposing DSH's entire unhidden built-in catalog.
+        if (keptProfileRows.length !== raw.length && keptAllRows.length > 0 && visible.length === 0) {
           throw new StarapiError(
             'CATALOG_PROTECTED',
-            `${family.displayName} is a built-in DSH provider; cannot remove its route entry`,
+            `${family.displayName} is a built-in DSH provider; unhide at least one supported model before pruning`,
           )
         }
-      } else if (visible.length === 0) {
-        throw new StarapiError(
-          'CATALOG_PROTECTED',
-          `${family.displayName} is a built-in DSH provider; unhide at least one supported model before pruning`,
-        )
-      } else {
-        await this._backend.writeModels(family, this.resolveRoot(family), visible, profile)
-      }
+        // Only rewrite the route when it actually still contains a targeted row.
+        if (keptProfileRows.length !== raw.length) {
+          if (keptAllRows.length === 0) {
+            // Every custom model was off-plan: drop only `profile.models` so DSH falls back to its built-in
+            // catalog while keeping the user's `apiKeyEnv`, `compat`, and `headers` untouched.
+            if (typeof this._backend.clearProfileModels === 'function') {
+              await this._backend.clearProfileModels(family)
+            } else {
+              throw new StarapiError(
+                'CATALOG_PROTECTED',
+                `${family.displayName} is a built-in DSH provider; cannot remove its route entry`,
+              )
+            }
+          } else {
+            await this._backend.writeModels(family, this.resolveRoot(family, profile), visible, profile)
+          }
+        }
+        // Drop them from the catalog too: hydrateFromProfile deliberately retains hidden models so they
+        // can be re-shown, which would otherwise resurrect the pruned rows in the card forever.
+        this._catalog.removeModels(group, [...target])
+        const catalogKept = (this._catalog.get(group)?.models ?? keptAllRows) as BuiltModelEntry[]
+        if (catalogKept.length === 0) {
+          this._catalog.remove(group)
+        } else {
+          this._catalog.setConnected(group, catalogKept, this._catalog.get(group)?.report ?? {
+            at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false,
+          }, this._backend.readProfile(family) ?? profile)
+        }
+        this._ctx.logger?.info?.(`starapi: pruned ${target.size} unsupported model(s) from ${family.providerId}`)
+      })
+    } finally {
+      this._jobs[group] = { ...this._jobs[group], running: false, phase: this._jobs[group].phase === 'saving' ? 'idle' : this._jobs[group].phase }
+      this.flushDeferredVolatileIfNeeded(group)
     }
-    // Drop them from the catalog too: hydrateFromProfile deliberately retains hidden models so they
-    // can be re-shown, which would otherwise resurrect the pruned rows in the card forever.
-    this._catalog.removeModels(group, [...target])
-    const catalogKept = (this._catalog.get(group)?.models ?? kept) as BuiltModelEntry[]
-    if (catalogKept.length === 0) {
-      this._catalog.remove(group)
-    } else {
-      this._catalog.setConnected(group, catalogKept, this._catalog.get(group)?.report ?? {
-        at: Date.now(), models: [], dropped: [], skipped: [], upstreamDown: false,
-      }, this._backend.readProfile(family) ?? profile)
-    }
-    // Any leftover hide keys for the removed IDs are inert; they are left alone rather than
-    // rewriting settings from here (that path belongs to the settings editor).
-    this._ctx.logger?.info?.(`starapi: pruned ${target.size} unsupported model(s) from ${family.providerId}`)
     return this.getGroupState(group)
   }
 
@@ -803,21 +933,37 @@ export class ThirdPartyController {
         `${family.displayName} is a built-in DSH provider; remove it in DSH Models settings instead`,
       )
     }
-    await this._backend.removeProfile(family)
-    this._catalog.remove(group)
-    if (forgetKey) {
-      if (family.authKind === 'oauth') {
-        if (this._grokAttempt?.status === 'pending') {
-          await this.cancelGrokSignIn()
+    // Claim the group before queueing: without this, a `startConnect` arriving while we wait on
+    // `_syncTail` would pass its BUSY check and then have its fresh job/profile wiped by us.
+    this._jobs[group] = { ...this._jobs[group], running: true, phase: 'saving' }
+    let removed = false
+    try {
+      await this.enqueueMutation(async () => {
+        if (this._disposed) return
+        await this._backend.removeProfile(family)
+        this._catalog.remove(group)
+        if (forgetKey) {
+          if (family.authKind === 'oauth') {
+            if (this._grokAttempt?.status === 'pending') {
+              await this.cancelGrokSignIn()
+            }
+            this._grokAttempt = undefined
+            await deleteGrokCredential(this._ctx)
+          } else if (family.keyRef) {
+            await this._ctx.credentials.unset(family.keyRef)
+          }
         }
-        this._grokAttempt = undefined
-        await deleteGrokCredential(this._ctx)
-      } else if (family.keyRef) {
-        await this._ctx.credentials.unset(family.keyRef)
+        this.invalidateUsageCache(family.gateway)
+        this._jobs[group] = idleJob()
+        this._volatileDeferredGroups.delete(group)
+        removed = true
+      })
+    } finally {
+      if (!removed) {
+        this._jobs[group] = { ...this._jobs[group], running: false, phase: this._jobs[group].phase === 'saving' ? 'idle' : this._jobs[group].phase }
+        this.flushDeferredVolatileIfNeeded(group)
       }
     }
-    this.invalidateUsageCache(family.gateway)
-    this._jobs[group] = idleJob()
     return this.getGroupState(group)
   }
 
@@ -827,14 +973,17 @@ export class ThirdPartyController {
    */
   syncVolatileConfig(trigger: SyncTrigger = 'volatile'): Promise<void> {
     const run = this._syncTail.then(async () => {
+      if (this._disposed) return
       const editable = this._backend.canEdit()
       const hidden = this.hiddenSet()
       for (const id of GROUP_IDS) {
+        if (this._disposed) return
         if (!editable) {
           this.recordSync(id, trigger, 'skipped:no-editor', { detail: 'configEditor unavailable' })
           continue
         }
         if (this._jobs[id].running) {
+          this._volatileDeferredGroups.add(id)
           this.recordSync(id, trigger, 'skipped:running')
           continue
         }
@@ -867,7 +1016,7 @@ export class ThirdPartyController {
 
         // Per-group isolation: one failing route (including a malformed custom root URL) must not block the others.
         try {
-          const root = this.resolveRoot(family)
+          const root = this.resolveRoot(family, liveProfile)
           const expectedBaseUrl = family.managedBaseUrl(root)
           if (visible.length === 0 && family.authKind === 'catalog-key') {
             // Removing the route would delete a provider the user configured in DSH itself
@@ -883,7 +1032,13 @@ export class ThirdPartyController {
             } else {
               this.recordSync(id, trigger, 'unchanged', counts)
             }
-          } else if (liveProfile === undefined || currentIds !== nextIds || liveProfile.baseURL !== expectedBaseUrl) {
+          } else if (
+            liveProfile === undefined
+            || currentIds !== nextIds
+            // `catalog-key` routes deliberately keep the user's own `baseURL` (e.g. MiniMax CN) and
+            // `managedBaseUrl()` is undefined for them, so a drift check would rewrite dsh.yml on every pass.
+            || (family.authKind !== 'catalog-key' && liveProfile.baseURL !== expectedBaseUrl)
+          ) {
             await this._backend.writeModels(family, root, visible, saved?.preservedProfile)
             this.recordSync(id, trigger, 'written', counts)
             this._ctx.logger?.info?.(`starapi: ${id} synced ${visible.length}/${allModels.length} visible models`)
@@ -905,6 +1060,7 @@ export class ThirdPartyController {
 
   /** Debounced `syncVolatileConfig()`; see {@link VOLATILE_SYNC_DELAY_MS}. */
   scheduleVolatileSync(delayMs: number = VOLATILE_SYNC_DELAY_MS, trigger: SyncTrigger = 'volatile'): void {
+    if (this._disposed) return
     if (this._syncTimer !== undefined) clearTimeout(this._syncTimer)
     // Coalesced bursts keep the latest trigger.
     this._syncTrigger = trigger
@@ -928,27 +1084,41 @@ export class ThirdPartyController {
     return this.getAllStates()
   }
 
-  /** Cancel any pending debounced sync (plugin dispose). */
-  dispose(): void {
+  private teardownLocalState(): void {
+    this._disposed = true
     if (this._syncTimer !== undefined) clearTimeout(this._syncTimer)
     this._syncTimer = undefined
+    this._volatileDeferredGroups.clear()
+    try {
+      resolveAuthorizationService(this._ctx)?.cancel(GROK_CREDENTIAL_KEY)
+    } catch {
+      /* already settled */
+    }
     try {
       this._grokAttempt?.controller.abort()
     } catch {
       /* already settled */
     }
+    this._grokAttempt = undefined
+    for (const id of GROUP_IDS) {
+      try {
+        this._jobControllers[id]?.abort()
+      } catch {
+        /* ignore */
+      }
+      delete this._jobControllers[id]
+    }
+  }
+
+  /** Cancel any pending debounced sync (plugin dispose). */
+  dispose(): void {
+    this.teardownLocalState()
     void this._antigravity?.dispose().catch(() => undefined)
     void this._plans?.disposeAsync().catch(() => undefined)
   }
 
   async disposeAsync(): Promise<void> {
-    if (this._syncTimer !== undefined) clearTimeout(this._syncTimer)
-    this._syncTimer = undefined
-    try {
-      this._grokAttempt?.controller.abort()
-    } catch {
-      /* already settled */
-    }
+    this.teardownLocalState()
     try {
       await this._antigravity?.dispose()
     } finally {
@@ -1181,7 +1351,9 @@ export class ThirdPartyController {
       throw new StarapiError('LLM_UNAVAILABLE', 'the llm service is not mounted')
     }
     const profile = this._backend.readProfile(family)
-    const entry = profile?.models?.find((candidate) => candidate.id === req.model)
+    const entry = Array.isArray(profile?.models)
+      ? profile!.models!.find((candidate) => candidate?.id === req.model)
+      : undefined
     if (entry === undefined) {
       throw new StarapiError('UNKNOWN_MODEL', `that model is not active on the ${family.providerId} route`)
     }
@@ -1195,6 +1367,18 @@ export class ThirdPartyController {
 
     const key = await this.storedKey(family)
     const secrets = key ? [key] : []
+    if (family.authKind === 'oauth' && typeof this._ctx.credentials.readRecord === 'function') {
+      try {
+        const rec = await this._ctx.credentials.readRecord(GROK_CREDENTIAL_KEY)
+        const payload = rec?.kind === 'grant' && rec.payload && typeof rec.payload === 'object'
+          ? (rec.payload as { access?: unknown; refresh?: unknown })
+          : undefined
+        if (typeof payload?.access === 'string' && payload.access) secrets.push(payload.access)
+        if (typeof payload?.refresh === 'string' && payload.refresh) secrets.push(payload.refresh)
+      } catch {
+        /* best-effort redaction lookup */
+      }
+    }
     const started = Date.now()
     let text = ''
     let thought = false

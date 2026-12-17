@@ -10,6 +10,7 @@ import {
   canonicalHiddenModels,
   GROUP_IDS,
   matchSettingsNamespace,
+  RELAY_GROUP_IDS,
   sameHiddenModels,
   SETTINGS_ENTRY_ID,
 } from '../../shared/rpc-contract.js'
@@ -473,7 +474,9 @@ export function ThirdPartySettingsCard({
     }
   }
 
-  const totalConfigured = GROUP_IDS.filter((id) => groups[id]?.configured).length
+  const providersConfigured =
+    RELAY_GROUP_IDS.filter((id) => groups[id]?.configured).length + (groups['grok-xai']?.configured ? 1 : 0)
+  const catalogConfigured = CATALOG_GROUP_IDS.filter((id) => groups[id]?.configured).length
   const readyAgyAccounts = (agyAccounts?.accounts ?? []).filter((a) => a.ready).length
   const visibleRelayAndGrokModels = GROUP_IDS.reduce((acc, id) => {
     const g = groups[id]
@@ -503,7 +506,7 @@ export function ThirdPartySettingsCard({
         tabs={[
         {
           id: 'providers',
-          label: `${t('settings.tab.providers')}${totalConfigured > 0 ? ` (${totalConfigured})` : ''}`,
+          label: `${t('settings.tab.providers')}${providersConfigured > 0 ? ` (${providersConfigured})` : ''}`,
           keepMounted: true,
           content: (
             <>
@@ -534,7 +537,7 @@ export function ThirdPartySettingsCard({
         },
         {
           id: 'catalog',
-          label: t('settings.tab.catalog'),
+          label: `${t('settings.tab.catalog')}${catalogConfigured > 0 ? ` (${catalogConfigured})` : ''}`,
           keepMounted: true,
           content: (
             <>

@@ -493,9 +493,11 @@ export class AgentLink {
     // 它的 rejection 都不会变成 unhandledRejection（那会终止宿主进程）。
     // 正常路径仍用 `await pending` 取到同一 rejection，语义不变。
     void pending.catch(() => undefined)
+    let abortedBySignal = false
     const abortHandler = () => {
       const entry = this.#pending.get(id)
       if (!entry) return
+      abortedBySignal = true
       this.#pending.delete(id)
       clearTimeout(entry.timer)
       void this.#write({ jsonrpc: '2.0', method: '$/cancel_request', params: { requestId: id } }).catch(() => undefined)
@@ -503,11 +505,12 @@ export class AgentLink {
     }
     options.signal?.addEventListener('abort', abortHandler, { once: true })
     let writeCompleted = false
+    let writePromise: Promise<void> | undefined
     try {
-      const sent = this.#write({ jsonrpc: '2.0', id, method, params }).then(() => {
+      writePromise = this.#write({ jsonrpc: '2.0', id, method, params }).then(() => {
         writeCompleted = true
-        return pending
       })
+      const sent = writePromise.then(() => pending)
       // 响应 deadline 同时覆盖管道 backpressure；不能先无限等待 write。
       return await Promise.race([sent, pending])
     } catch (error) {
@@ -517,7 +520,26 @@ export class AgentLink {
       // 的时序下把链路误关掉，等于把这次修复又撤销了。
       const answeredByPeer = error instanceof AgentLinkError
         && (error.code === AGY_LINK_ERROR.AGENT_REFUSED || error.code === AGY_LINK_ERROR.PROTOCOL_VIOLATION)
-      if (!writeCompleted && !answeredByPeer) void this.close()
+      if (!writeCompleted && !answeredByPeer) {
+        if (abortedBySignal && writePromise) {
+          // 调用方通过 AbortSignal 取消时，若底层管道本身健康（write 很快完成），绝不关闭多路复用的共享链路，
+          // 避免误杀同进程上的其它并发对话；仅当底层 write 报错或真正卡死超时才封闭连接。
+          const watchdogMs = Math.max(20, Math.min(timeoutMs, 5_000))
+          const writeWatchdog = setTimeout(() => {
+            if (!writeCompleted) void this.close()
+          }, watchdogMs)
+          writeWatchdog.unref?.()
+          void writePromise.then(
+            () => clearTimeout(writeWatchdog),
+            () => {
+              clearTimeout(writeWatchdog)
+              void this.close()
+            },
+          )
+        } else {
+          void this.close()
+        }
+      }
       // 写出失败（对端断流、链路关闭）时 pending 条目没有人消费：必须当场摘除并
       // 清掉超时定时器，否则它会一直留在表里，定时器到期后写出多余的
       // $/cancel_request，并 reject 一个无人等待的 promise。

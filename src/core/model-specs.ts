@@ -85,7 +85,8 @@ export function ladderFromValues(values: readonly unknown[]): NonNullable<ModelS
     if (level === undefined || picked.has(level)) continue
     picked.set(level, typeof raw === 'string' ? raw : String(raw))
   }
-  if (picked.size === 0) return undefined
+  // `dsh-llm-pi-ai` rejects `reasoningEfforts` offering no thinking level beyond `off`.
+  if (![...picked.keys()].some((k) => k !== 'off')) return undefined
   const out: Partial<Record<EffortLevel, string>> = {}
   for (const level of LEVELS) {
     const v = picked.get(level)
@@ -217,6 +218,7 @@ export const SPEC_EXCEPTIONS: Readonly<Record<SpecGroupId, Readonly<Record<strin
 
 export const MODELS_DEV_URL = 'https://models.dev/api.json'
 export const MODELS_DEV_TTL_MS = 24 * 60 * 60 * 1000
+export const MODELS_DEV_FALLBACK_RETRY_MS = 5 * 60 * 1000
 export const MODELS_DEV_TIMEOUT_MS = 15_000
 export const MODELS_DEV_MAX_BYTES = 32 * 1024 * 1024
 
@@ -254,11 +256,18 @@ export interface ModelsDevSourceOptions {
  * models.dev-backed source. Resolution never throws for a missing row: a model the catalogue does
  * not know is simply "unknown", and the caller leaves the route entry bare.
  */
+function hasCoreMetadata(spec: Partial<ModelSpec> | undefined): boolean {
+  if (!spec) return false
+  return spec.contextWindow !== undefined || spec.maxTokens !== undefined || spec.input !== undefined
+}
+
 export class ModelsDevSource implements ModelSpecSource {
   private readonly _options: ModelsDevSourceOptions
   private _tables: ReadonlyMap<SpecGroupId, ReadonlyMap<string, ModelSpec>> | undefined
   private _loading: Promise<void> | undefined
   private _lastError: string | undefined
+  private _loadedAt: number | undefined
+  private _fromFallback = false
 
   constructor(options: ModelsDevSourceOptions = {}) {
     this._options = options
@@ -273,11 +282,21 @@ export class ModelsDevSource implements ModelSpecSource {
   invalidate(): void {
     this._tables = undefined
     this._loading = undefined
+    this._loadedAt = undefined
+    this._fromFallback = false
   }
 
   /** True once a table (live, cached or snapshot) is in memory and reads answer synchronously. */
   get loaded(): boolean {
     return this._tables !== undefined
+  }
+
+  private _needsRefresh(): boolean {
+    if (!this._tables) return true
+    if (this._options.offline || this._loadedAt === undefined) return false
+    const now = (this._options.now ?? Date.now)()
+    const ttl = this._fromFallback ? MODELS_DEV_FALLBACK_RETRY_MS : MODELS_DEV_TTL_MS
+    return now - this._loadedAt >= ttl || now < this._loadedAt
   }
 
   /**
@@ -286,7 +305,7 @@ export class ModelsDevSource implements ModelSpecSource {
    * pick the real numbers up on the next refresh.
    */
   warm(): void {
-    if (this._tables) return
+    if (!this._needsRefresh()) return
     void this._ensureLoaded().catch(() => undefined)
   }
 
@@ -299,14 +318,15 @@ export class ModelsDevSource implements ModelSpecSource {
     const base = this._tables.get(groupId)?.get(modelId)
     const ex = SPEC_EXCEPTIONS[groupId]?.[modelId]
     if (!base && !ex) return undefined
+    if (!base && !hasCoreMetadata(ex)) return undefined
     return { ...base, ...ex }
   }
 
   async knownIds(groupId: SpecGroupId): Promise<readonly string[]> {
     const table = await this._table(groupId)
     const ids = new Set<string>(table.keys())
-    for (const id of Object.keys(SPEC_EXCEPTIONS[groupId] ?? {})) {
-      ids.add(id)
+    for (const [id, ex] of Object.entries(SPEC_EXCEPTIONS[groupId] ?? {})) {
+      if (table.has(id) || hasCoreMetadata(ex)) ids.add(id)
     }
     return [...ids]
   }
@@ -316,6 +336,7 @@ export class ModelsDevSource implements ModelSpecSource {
     const base = table.get(modelId)
     const ex = SPEC_EXCEPTIONS[groupId]?.[modelId]
     if (!base && !ex) return undefined
+    if (!base && !hasCoreMetadata(ex)) return undefined
     return { ...base, ...ex }
   }
 
@@ -325,17 +346,19 @@ export class ModelsDevSource implements ModelSpecSource {
   }
 
   private async _ensureLoaded(): Promise<void> {
-    if (this._tables) return
+    if (!this._needsRefresh()) return
     this._loading ??= this._load().finally(() => {
       this._loading = undefined
     })
     await this._loading
   }
 
-  private _build(doc: unknown): void {
+  private _build(doc: unknown, fromFallback = false): void {
     this._tables = new Map<SpecGroupId, ReadonlyMap<string, ModelSpec>>(
       (Object.keys(MODELS_DEV_PROVIDER) as SpecGroupId[]).map((g) => [g, parseModelsDev(doc, MODELS_DEV_PROVIDER[g])]),
     )
+    this._loadedAt = (this._options.now ?? Date.now)()
+    this._fromFallback = fromFallback
   }
 
   private async _load(): Promise<void> {
@@ -345,7 +368,7 @@ export class ModelsDevSource implements ModelSpecSource {
     if (cachePath) {
       const cached = await this._readCache(cachePath, now())
       if (cached) {
-        this._build(cached)
+        this._build(cached, false)
         return
       }
     }
@@ -353,7 +376,7 @@ export class ModelsDevSource implements ModelSpecSource {
     if (!this._options.offline) {
       const doc = await this._fetchDoc()
       if (doc !== undefined) {
-        this._build(doc)
+        this._build(doc, false)
         // Cache only the three providers we read, not the whole ~7 MB catalogue.
         if (cachePath) await this._writeCache(cachePath, pickProviders(doc)).catch(() => undefined)
         return
@@ -363,11 +386,11 @@ export class ModelsDevSource implements ModelSpecSource {
     if (cachePath) {
       const stale = await this._readCache(cachePath, undefined)
       if (stale) {
-        this._build(stale)
+        this._build(stale, !this._options.offline)
         return
       }
     }
-    this._build(this._options.snapshot ?? null)
+    this._build(this._options.snapshot ?? null, !this._options.offline)
   }
 
   private async _fetchDoc(): Promise<unknown> {

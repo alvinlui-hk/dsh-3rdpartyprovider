@@ -345,11 +345,20 @@ export function ThirdPartyUsagePill({
 
   if (!activeGroup || !activeMeta || !pillCfg.enabled) return null
 
+  // Guard synchronous render frames across gateway switches before `useEffect` resets `data`:
+  // never interpret a Coding Plan snapshot under Grok's UI branch (or vice versa).
+  const activeData =
+    data && data.gateway === gateway
+      ? data
+      : gateway
+        ? api.getCachedGatewayUsage(gateway)
+        : null
+
   // Built-in catalog providers report coding-plan quota; the host adapts it into `subscription`.
   // Rendered like Antigravity: one mini bar per quota window, headline = the least remaining.
   const isPlan = gateway === 'qwen' || gateway === 'zai' || gateway === 'minimax'
   if (isPlan) {
-    const plan = (data?.subscription ?? null) as Record<string, unknown> | null
+    const plan = (activeData?.planUsage ?? activeData?.subscription ?? null) as Record<string, unknown> | null
     const finiteField = (raw: unknown): number | undefined => {
       if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined
       if (typeof raw === 'string') {
@@ -389,18 +398,19 @@ export function ThirdPartyUsagePill({
     const bars = windows
       .map((w) => ({ ...w, used: usedOf(w.key) }))
       .filter((w) => w.used !== undefined)
-      .map((w) => ({ ...w, remaining: 100 - (w.used as number) }))
+      .map((w) => ({ ...w, remaining: Math.max(0, Math.min(100, 100 - (w.used as number))) }))
     const worst = bars.length > 0 ? Math.min(...bars.map((b) => b.remaining)) : undefined
-    const planFailed = data?.status === 'error' || !plan
+    // `!plan` only means "failed" once a read has completed; before the first read it is loading.
+    const planFailed = activeData !== undefined && activeData !== null && (activeData.status === 'error' || !plan)
     const label = typeof plan?.plan === 'string' && plan.plan ? plan.plan : activeMeta.relayLabel
-    const text = planFailed
-      ? t('usage.failed')
-      : !data
-        ? t('usage.loading')
+    const text = !activeData
+      ? t('usage.loading')
+      : planFailed
+        ? t('usage.failed')
         : worst === undefined
           ? t('usage.unknown')
           : `${Math.round(worst)}%`
-    const planTone: Tone = !data ? 'idle' : planFailed ? 'error' : resolveQuotaTone(worst)
+    const planTone: Tone = !activeData ? 'idle' : planFailed ? 'error' : resolveQuotaTone(worst)
     const suffix = t('agy.quota.remainingSuffix')
     return (
       <div data-testid="thirdparty-plan-pill">
@@ -428,13 +438,17 @@ export function ThirdPartyUsagePill({
           <div style={{ display: 'grid', gap: '10px' }}>
             {bars.length === 0 ? (
               <Notice kind="warn">
-                {planFailed
-                  ? data?.error?.code === 'PLAN_NO_KEY'
-                    ? t('plan.noKey')
-                    : data?.error?.code && t(`plan.err.${data.error.code}`) !== `plan.err.${data.error.code}`
-                      ? t(`plan.err.${data.error.code}`)
-                      : t('usage.failed')
-                  : t('usage.unknown')}
+                {!activeData
+                  ? t('usage.loading')
+                  : planFailed
+                    ? activeData?.error?.code === 'PLAN_NO_KEY'
+                      ? t('plan.noKey')
+                      : gateway !== 'qwen' && activeData?.error?.code === 'PLAN_SIGN_IN_REQUIRED'
+                        ? t('plan.keyRejected')
+                        : activeData?.error?.code && t(`plan.err.${activeData.error.code}`) !== `plan.err.${activeData.error.code}`
+                          ? t(`plan.err.${activeData.error.code}`)
+                          : t('usage.failed')
+                    : t('usage.unknown')}
               </Notice>
             ) : bars.map((b) => (
               <div key={b.key} style={{ display: 'grid', gap: '4px' }}>
@@ -466,33 +480,35 @@ export function ThirdPartyUsagePill({
   }
 
   const isSubscription = gateway === 'xai'
-  const sub = data?.subscription ?? null
+  const rawSub = isSubscription ? (activeData?.subscription ?? null) : null
+  const sub = rawSub && typeof rawSub.percent === 'number' && Number.isFinite(rawSub.percent) ? rawSub : null
+  const subProducts = sub && Array.isArray(sub.products) ? sub.products : []
   const relayName = isSubscription ? (sub?.plan || 'Grok') : activeMeta.relayLabel
-  const failed = data?.status === 'error' && (isSubscription ? !sub : data.balance === null)
+  const failed = activeData?.status === 'error' && (isSubscription ? !sub : activeData.balance === null)
   // Grok reports `percent` as USED; the v1.x kit uses REMAINING semantics for percent/tone.
-  const subRemaining = sub ? Math.max(0, 100 - sub.percent) : undefined
+  const subRemaining = sub ? Math.min(100, Math.max(0, Math.round(100 - sub.percent))) : undefined
 
   const valueText = failed
     ? t('usage.failed')
-    : !data
+    : !activeData
       ? t('usage.loading')
       : isSubscription
         ? sub
           ? `${subRemaining}%`
           : t('usage.unknown')
-        : data.balance !== null
-          ? formatBalance(data.balance, data.unit)
+        : activeData.balance !== null
+          ? formatBalance(activeData.balance, activeData.unit)
           : t('usage.unknown')
 
   const tone: Tone = isSubscription
-    ? !data
+    ? !activeData
       ? 'idle'
       : failed
         ? 'error'
         : sub
           ? resolveQuotaTone(subRemaining)
           : 'default'
-    : resolveBalanceTone(data)
+    : resolveBalanceTone(activeData)
 
   const ariaSummary = `${relayName} ${valueText}`
   const periodLabel =
@@ -522,9 +538,9 @@ export function ThirdPartyUsagePill({
       closeLabel={t('usage.close')}
     >
       <div style={{ display: 'grid', gap: '8px' }}>
-        {data?.error ? (
+        {activeData?.error ? (
           <Notice kind="error">
-            {formatErrorText(t, { code: data.error.code, detail: data.error.detail }, activeMeta.relayLabel)}
+            {formatErrorText(t, { code: activeData.error.code, detail: activeData.error.detail }, activeMeta.relayLabel)}
           </Notice>
         ) : null}
 
@@ -544,10 +560,12 @@ export function ThirdPartyUsagePill({
               {sub.resetAt ? (
                 <KeyValueRow label={t('grok.usage.resetAt')} value={formatShortTime(sub.resetAt)} />
               ) : null}
-              {sub.products.length > 0 ? (
+              {subProducts.length > 0 ? (
                 <KeyValueRow
                   label={t('grok.usage.products')}
-                  value={sub.products.map((p) => `${p.product} ${p.percent}%`).join(' · ')}
+                  value={subProducts
+                    .map((p) => `${p.product} ${Math.min(100, Math.max(0, Math.round(100 - p.percent)))}%`)
+                    .join(' · ')}
                 />
               ) : null}
               {sub.prepaidBalance !== undefined ? (
@@ -562,21 +580,21 @@ export function ThirdPartyUsagePill({
           <>
             <KeyValueRow
               label={t('usage.balanceLabel')}
-              value={data && data.balance !== null ? formatBalance(data.balance, data.unit) : '—'}
+              value={activeData && activeData.balance !== null ? formatBalance(activeData.balance, activeData.unit) : '—'}
             />
             <KeyValueRow
               label={t('usage.todayRequests')}
               value={
-                data && data.todayRequests !== null
-                  ? t('usage.requestsValue', { count: data.todayRequests })
+                activeData && activeData.todayRequests !== null
+                  ? t('usage.requestsValue', { count: activeData.todayRequests })
                   : '—'
               }
             />
             <KeyValueRow
               label={t('usage.todayTokens')}
               value={
-                data && data.todayTokens !== null
-                  ? t('usage.tokensValue', { tokens: formatTokens(data.todayTokens) })
+                activeData && activeData.todayTokens !== null
+                  ? t('usage.tokensValue', { tokens: formatTokens(activeData.todayTokens) })
                   : '—'
               }
             />

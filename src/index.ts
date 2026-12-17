@@ -45,12 +45,16 @@ export {
   codexEfforts,
   codexRepairReasons,
   FAMILIES,
+  isCatalogModelSupported,
+  isDedicatedPlanEndpoint,
   KNOWN_CLAUDE,
   KNOWN_CODEX,
   KNOWN_RC_CODEX,
   NON_CHAT_MODEL,
   PLAN_SUPPORTED_MODELS,
   planSupports,
+  QWEN_NON_CHAT,
+  QWEN_RETIRED,
   RC_CODEX_TOOL_MODEL,
   rcCodexRepairReasons,
   rcRepairReasons,
@@ -162,7 +166,9 @@ export function createController(
     runtimeOptions.specs ??
     new ModelsDevSource({
       snapshot: MODELS_DEV_SNAPSHOT,
-      ...(cacheDir ? { cachePath: join(cacheDir, 'models-dev.json') } : { cachePath: null }),
+      ...(cacheDir
+        ? { cachePath: join(cacheDir, 'models-dev.json') }
+        : { cachePath: null, ...(runtimeOptions.fetchImpl ? {} : { offline: true }) }),
       ...(runtimeOptions.fetchImpl ? { fetchImpl: runtimeOptions.fetchImpl } : {}),
     })
   return new ThirdPartyController({

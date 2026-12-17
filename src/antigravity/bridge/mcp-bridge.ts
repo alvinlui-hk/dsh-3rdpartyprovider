@@ -537,8 +537,16 @@ export class McpToolBridge {
         res.end()
       }
     } finally {
-      if (!channel.transport.sessionId) {
+      const sid = channel.transport.sessionId
+      if (
+        !sid
+        || this.#closed
+        || !scope.valid
+        || !this.#scopes.has(scope.owner)
+        || scope.sessions.get(sid) !== channel
+      ) {
         await channel.transport.close().catch(() => undefined)
+        await channel.server.close().catch(() => undefined)
       }
     }
   }
@@ -569,7 +577,12 @@ export class McpToolBridge {
       chunks.push(buf)
     }
     if (tooLarge) {
+      req.resume()
+      res.once('finish', () => {
+        req.destroy()
+      })
       res.statusCode = 413
+      res.setHeader('connection', 'close')
       res.end()
       return
     }
@@ -585,6 +598,7 @@ export class McpToolBridge {
         } catch (error) {
           if ((error as { code?: unknown } | null)?.code === 'ERR_BUFFER_TOO_LARGE') {
             res.statusCode = 413
+            res.setHeader('connection', 'close')
             res.end()
             return
           }
@@ -618,11 +632,19 @@ export class McpToolBridge {
   }
 
   async #createHttpChannel(scope: BridgeScope): Promise<HttpChannel> {
-    const server = this.#createServer(scope)
+    const generation = scope.generation
+    const server = this.#createServer(scope, generation)
     let channel: HttpChannel | undefined
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sessionId) => {
+        if (this.#closed || !scope.valid || scope.generation !== generation || !this.#scopes.has(scope.owner)) {
+          if (channel) {
+            void channel.transport.close().catch(() => undefined)
+            void channel.server.close().catch(() => undefined)
+          }
+          return
+        }
         if (channel) scope.sessions.set(sessionId, channel)
       },
     })
@@ -660,8 +682,7 @@ export class McpToolBridge {
     }
   }
 
-  #createServer(scope: BridgeScope): McpServer {
-    const generation = scope.generation
+  #createServer(scope: BridgeScope, generation = scope.generation): McpServer {
     const server = new McpServer({ name: BRIDGE_MCP_SERVER_NAME, version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } })
     server.server.setRequestHandler(ListToolsRequestSchema, () => {
       if (!scope.valid || generation !== scope.generation) return { tools: [] }

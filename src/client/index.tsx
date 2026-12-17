@@ -98,17 +98,21 @@ const clientPlugin = {
 
     const api = createStarapiClientApi(ctx)
 
-    registerProviderSettings(
-      ctx,
-      {
-        id: 'starapi',
-        order: 44,
-        label: () => '3rdPartyProvider',
-        inject: () => ({ remote: ctx.remote, api, locale: getLocale() }),
-      },
-      // `inject()` above guarantees `remote`/`api`/`locale` at render time and the adapter
-      // bridge supplies the standard slot props, so the card's richer prop type is safe here.
-      ThirdPartySettingsCard as ComponentType<DshSettingsSectionProps>,
+    ctx.effect(
+      () =>
+        registerProviderSettings(
+          ctx,
+          {
+            id: 'starapi',
+            order: 44,
+            label: () => '3rdPartyProvider',
+            inject: () => ({ remote: ctx.remote, api, locale: getLocale() }),
+          },
+          // `inject()` above guarantees `remote`/`api`/`locale` at render time and the adapter
+          // bridge supplies the standard slot props, so the card's richer prop type is safe here.
+          ThirdPartySettingsCard as ComponentType<DshSettingsSectionProps>,
+        ),
+      'starapi: settings section',
     )
 
     ctx.inject(['slots', 'modelDirectories'], (scope) => {

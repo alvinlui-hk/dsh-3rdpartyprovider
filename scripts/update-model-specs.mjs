@@ -14,12 +14,16 @@ import { writeFile } from 'node:fs/promises'
 
 const PLANS = {
   'qwen-plan': { provider: 'alibaba-token-plan', models: [
+    // Token Plan Individual + Team Edition chat models
     'qwen4-max', 'qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-max', 'qwen3.7-plus', 'qwen3.6-flash',
     'glm-5.4', 'glm-5.3', 'glm-5.2', 'deepseek-v4-pro', 'deepseek-v4-pro-0813', 'deepseek-v4-flash-0731',
-    'deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017',
+    'deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-1214',
+    // Team Edition additional chat models
+    'qwen3.6-plus', 'kimi-k3.1-pro', 'kimi-k2.7-code', 'kimi-k2.6', 'kimi-k2.5',
+    'glm-5.1', 'glm-5', 'MiniMax-M2.5',
   ] },
   zai: { provider: 'zai-coding-plan', models: ['glm-5.4', 'glm-5.3', 'glm-5.3-flash'] },
-  minimax: { provider: 'minimax', models: ['MiniMax-M4', 'MiniMax-M3.1-Flash'] },
+  minimax: { provider: 'minimax', models: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'DeepSeek-Flash'] },
 }
 
 /** Kept fields only — no descriptions, pricing or provider metadata. */
