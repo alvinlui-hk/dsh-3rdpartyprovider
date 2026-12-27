@@ -192,18 +192,86 @@ export interface StarapiClientApi {
   agyMaintainStorage?(action: StorageMaintenanceAction): Promise<StorageStatsResult>
 }
 
-const REMOTE_KEY = `remote.${REMOTE_SERVICE_NAME}`
+const COLON_REMOTE_KEY = `remote:${REMOTE_SERVICE_NAME}`
+const LEGACY_DOT_REMOTE_KEY = `remote.${REMOTE_SERVICE_NAME}`
+const COLON_SETTINGS_REMOTE_KEY = 'remote:settings'
+const LEGACY_DOT_SETTINGS_REMOTE_KEY = 'remote.settings'
 const MOUNT_WAIT_MS = 20_000
+const SETTINGS_WAIT_MS = 5_000
 const CALL_TIMEOUT_MS = 45_000
 const TEST_CALL_TIMEOUT_MS = 130_000
+
+type SettingsRemoteFace = NonNullable<NonNullable<ClientContextLike['remote']>['settings']>
+
+/**
+ * Resolve `remote:starapi` (DSH 0.4+ / Cordis 4.3+ canonical colon key) with fallback to
+ * `remote.starapi` (DSH 0.3.x legacy dot key), without relying on Cordis P19 shim normalization.
+ */
+export function readStarapiRemoteFace(ctx: ClientContextLike): RawStarapiRemoteFace | undefined {
+  return (ctx.get?.(COLON_REMOTE_KEY) ?? ctx.get?.(LEGACY_DOT_REMOTE_KEY)) as RawStarapiRemoteFace | undefined
+}
+
+/**
+ * Resolve `remote:settings` (DSH 0.4+) or `remote.settings` (DSH 0.3.x) via non-throwing `ctx.get()`.
+ * Never reads `ctx.remote.settings` when `ctx.get` exists so Cordis never throws on un-injected access.
+ */
+export function readSettingsRemoteFace(ctx: ClientContextLike): SettingsRemoteFace | undefined {
+  if (typeof ctx.get === 'function') {
+    return (ctx.get(COLON_SETTINGS_REMOTE_KEY) ?? ctx.get(LEGACY_DOT_SETTINGS_REMOTE_KEY)) as
+      | SettingsRemoteFace
+      | undefined
+  }
+  return ctx.remote?.settings
+}
+
+async function waitForSettingsRemoteFace(ctx: ClientContextLike, timeoutMs = SETTINGS_WAIT_MS): Promise<SettingsRemoteFace> {
+  const immediate = readSettingsRemoteFace(ctx)
+  if (immediate && typeof immediate.describe === 'function') return immediate
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const face = readSettingsRemoteFace(ctx)
+    if (face && typeof face.describe === 'function') return face
+    if (Date.now() >= deadline) {
+      throw new Error(`[HOST] ${COLON_SETTINGS_REMOTE_KEY} not ready`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+/**
+ * Build a version-neutral `ClientContextLike['remote']` facade for UI components so `clientPlugin`
+ * only injects top-level `['slots', 'remote']` and works across both DSH 0.3.x and DSH 0.4.x+.
+ */
+export function createClientRemoteFacade(ctx: ClientContextLike): NonNullable<ClientContextLike['remote']> {
+  return {
+    $mount: (spec) => {
+      if (typeof ctx.remote?.$mount !== 'function') return () => undefined
+      return ctx.remote.$mount(spec)
+    },
+    $on: (event, listener) => {
+      if (typeof ctx.remote?.$on !== 'function') return () => undefined
+      return ctx.remote.$on(event, listener)
+    },
+    settings: {
+      async describe(): Promise<unknown> {
+        const face = await waitForSettingsRemoteFace(ctx)
+        return face.describe()
+      },
+      async mutate(entryId, ops, revision): Promise<unknown> {
+        const face = await waitForSettingsRemoteFace(ctx)
+        return face.mutate(entryId, ops, revision)
+      },
+    },
+  }
+}
 
 async function waitForRemoteFace(ctx: ClientContextLike): Promise<RawStarapiRemoteFace> {
   const deadline = Date.now() + MOUNT_WAIT_MS
   for (;;) {
-    const face = ctx.get?.(REMOTE_KEY) as RawStarapiRemoteFace | undefined
+    const face = readStarapiRemoteFace(ctx)
     if (face && typeof face.getAllStates === 'function') return face
     if (Date.now() >= deadline) {
-      throw new Error(`[HOST] ${REMOTE_KEY} not ready`)
+      throw new Error(`[HOST] ${COLON_REMOTE_KEY} not ready`)
     }
     await new Promise((resolve) => setTimeout(resolve, 80))
   }

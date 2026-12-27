@@ -3,8 +3,9 @@
  *
  * Contracts:
  * - Zero Node built-in (`node:*`) imports (`tsconfig.client.json` + `build-client.mjs` enforce this);
- * - `remote.settings` explicitly declared in `inject`;
- * - `remote.starapi` NEVER listed in `inject` (queried dynamically after `$mount`).
+ * - Only stable top-level service keys (`['slots', 'remote']`) in `inject` so the client activates
+ *   cleanly on both DSH 0.3.x (`remote.*`) and DSH 0.4.x+ (`remote:*` without Cordis P19 shims);
+ * - `remote:starapi` / `remote.starapi` NEVER listed in `inject` (queried dynamically after `$mount`).
  *
  * dsh-provider-ui v1.x: the DSH adapter (`registerProviderSettings` /
  * `registerComposerQuotaSlot`) bridges the standard slot hooks (useDocumentPortal /
@@ -20,7 +21,7 @@ import type { Disposer, DshClientContext, DshSettingsSectionProps, DshSlotRegist
 import { PACKAGE_NAME } from '../shared/rpc-contract.js'
 import { registerClientLocales } from './i18n.js'
 import type { ClientLocaleServiceLike } from './i18n.js'
-import { createStarapiClientApi, mountStarapiRemote } from './remote.js'
+import { createClientRemoteFacade, createStarapiClientApi, mountStarapiRemote } from './remote.js'
 import type { ClientContextLike } from './remote.js'
 import { ThirdPartySettingsCard } from './settings/SettingsCard.js'
 import { ThirdPartyUsagePill } from './usage-pill.js'
@@ -47,7 +48,7 @@ function isAlreadyRegisteredError(error: unknown): boolean {
 
 const clientPlugin = {
   name: PACKAGE_NAME,
-  inject: ['slots', 'remote', 'remote.settings'],
+  inject: ['slots', 'remote'],
   // The v1.x adapter populates the portal through UiContext; the build wrapper may still
   // call this hook, so keep it as a harmless no-op for backward compatibility.
   __setOptionalRequire: (_require: unknown): void => {},
@@ -97,6 +98,7 @@ const clientPlugin = {
     }, 'starapi: mount remote')
 
     const api = createStarapiClientApi(ctx)
+    const clientRemote = createClientRemoteFacade(ctx)
 
     ctx.effect(
       () =>
@@ -106,7 +108,7 @@ const clientPlugin = {
             id: 'starapi',
             order: 44,
             label: () => '3rdPartyProvider',
-            inject: () => ({ remote: ctx.remote, api, locale: getLocale() }),
+            inject: () => ({ remote: clientRemote, api, locale: getLocale() }),
           },
           // `inject()` above guarantees `remote`/`api`/`locale` at render time and the adapter
           // bridge supplies the standard slot props, so the card's richer prop type is safe here.

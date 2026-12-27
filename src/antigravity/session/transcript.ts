@@ -203,15 +203,26 @@ export function isTurnDriverRequest(message: RequestMessage): boolean {
   return kind !== undefined && AGENT_RELAY_SOURCE_KINDS.has(kind)
 }
 
+const COMPACTION_CHECKPOINT_SOURCE_KINDS: ReadonlySet<string> = new Set([
+  'compact-checkpoint',
+  'spine-checkpoint',
+  'spine-fold',
+])
+
+/** 判断消息来源是否为 DSH 上下文压缩（含 `dsh-live-compact`）检查点。 */
+export function isCompactionCheckpointKind(kind: string | undefined): boolean {
+  return kind !== undefined && COMPACTION_CHECKPOINT_SOURCE_KINDS.has(kind)
+}
+
 /**
- * 识别非人类直发的 `<system-reminder>` 环境/时钟注入或 `compact-checkpoint` 摘要锚点，
+ * 识别非人类直发的 `<system-reminder>` 环境/时钟注入或上下文压缩检查点摘要锚点，
  * 避免将其误选为当前回合主请求（同时允许 `subagent` / `send_message` / `goal` / `schedule` 等非 `'user'` 来源作为主请求）。
  */
 export function isAuxiliaryUserInjection(message: RequestMessage): boolean {
   if (message.role !== 'user') return false
   if (isTurnDriverRequest(message)) return false
   const kind = readMessageSourceKind(message)
-  if (kind === 'compact-checkpoint') return true
+  if (isCompactionCheckpointKind(kind)) return true
   const source = readMessageSourceRecord(message)
   const form = source && typeof source.form === 'string' ? source.form : undefined
   if (form === 'notice' || form === 'snapshot' || form === 'catalog') return true

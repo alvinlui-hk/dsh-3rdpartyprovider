@@ -22,6 +22,7 @@ import {
   hasMatchingLateToolResults,
   hasMatchingTailOutputWithNewInput,
   incrementalMessages,
+  lastAssistantFromOtherProvider,
   looksLikeInterruptedTurn,
   outputHash,
   outputMatches,
@@ -177,8 +178,11 @@ export function evaluateRecordContinuity(
     if (options.messages.length <= record.sentCount) {
       const exactSamePrefix = options.messages.length === record.sentCount
         && prefixMatches(options.messages, record.sentCount, record.sentHash)
-      if (!exactSamePrefix && hasMatchingTailOutputWithNewInput(options.messages, record.outputHash)) {
-        return { ok: false, kind: 'reset-fresh', reason: '历史注入消息已缩减或改写，按新会话继续（历史保留）' }
+      if (!exactSamePrefix && (
+        hasMatchingTailOutputWithNewInput(options.messages, record.outputHash)
+        || lastAssistantFromOtherProvider(options.messages, options.provider)
+      )) {
+        return { ok: false, kind: 'reset-fresh', reason: '历史注入消息已缩减或期间曾切换提供方，按新会话继续（历史保留）' }
       }
       return { ok: false, kind: 'unrecoverable', reason: '没有严格追加的新输入' }
     }
@@ -186,6 +190,13 @@ export function evaluateRecordContinuity(
   }
 
   const fresh = options.messages.slice(deltaStartIndex)
+  if (lastAssistantFromOtherProvider(fresh, options.provider)) {
+    return {
+      ok: false,
+      kind: 'reset-fresh',
+      reason: '期间曾切换至其它模型提供方，按新会话继续（历史保留）',
+    }
+  }
   if (record.cancelled !== true && fresh.some((message) => message.role === 'tool')) {
     // 已结束的 prompt 无法再通过 MCP 续轮：严格校验 outputHash 与 toolCallId 一一对应后再走 reset-fresh，
     // 不允许孤儿/重复/跨轮结果落入下方「疑似异常中断」的宽松分支。

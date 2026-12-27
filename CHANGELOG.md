@@ -2,6 +2,22 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.5.3 — 2026-12-28
+
+DSH `0.4.0-rc.1` / Cordis `4.3` compatibility release with seamless backward & forward support across DSH `0.3.x` (`>=0.3.0-rc.2`) and `0.4.x+` (`<1.0.0-0`).
+
+### Fixed & Improved
+
+- **DSH `0.4.0-rc.1` & multi-series `0.x` runtime compatibility (`>=0.3.0-rc.2 <1.0.0-0`)**:
+  - Widens `engines.dsh` and `@deepseek-ai/dsh-*` `peerDependencies` from `^0.3.0-rc.2` (`<0.4.0-0` under SemVer `0.y.z` caret rules) to `>=0.3.0-rc.2 <1.0.0-0` (`@deepseek-ai/cordis` `>=4.2.0 <5.0.0-0`), fixing the `incompatible-version` startup block on DSH `0.4.0-rc.1` and preventing false-positive boot lockouts across subsequent DSH `0.x` minor bumps while still excluding React 18 `0.2.x` builds.
+  - Upgrades compile/test `devDependencies` baseline to `@deepseek-ai/dsh-{attachment,llm,subprocess,typert-protocol}@0.4.0-rc.1` and `@deepseek-ai/cordis@~4.3.0`, and migrates `LlmRequestPurposeMap` module augmentation to `@deepseek-ai/dsh-llm/types` per the DSH `v0.4.0-alpha.3` upgrade guide.
+- **Cordis 4.3 (`remote:*`) & Cordis 4.2 (`remote.*`) dual-key Web Client**:
+  - Narrows `clientPlugin.inject` to stable top-level service keys `['slots', 'remote']` (dropping the static `'remote.settings'` dot key so activation never depends on Cordis 4.3's temporary P19 dot-to-colon normalization shim).
+  - Resolves `remote:starapi` / `remote:settings` (DSH `0.4+`) with seamless fallback to `remote.starapi` / `remote.settings` (DSH `0.3.x`) via non-throwing `ctx.get()` (`createClientRemoteFacade`), and subscribes `ThirdPartySettingsCard` to DSH's forwarded `'settings/document-updated'` event alongside legacy `'settings:updated'`.
+- **DSH `0.4.0` `dsh-live-compact` checkpoints & cross-provider tool switchback**:
+  - Recognizes `'spine-checkpoint'` and `'spine-fold'` alongside `'compact-checkpoint'` in `isCompactionCheckpointKind()`, `hasCompactionCheckpoint()`, `isAuxiliaryUserInjection()`, and `isRetirableInjectedMessage()`.
+  - Detects foreign-provider assistant turns in `evaluateRecordContinuity()` (`lastAssistantFromOtherProvider`) so switching to another provider for tool calls and returning to Antigravity ACP cleanly triggers `reset-fresh` (preserving full history) instead of `AGY_SESSION_UNRECOVERABLE`.
+
 ## 2.5.2 — 2026-12-17
 
 Curated upstream Antigravity (ACP) security, session-continuity, and long-tool resilience fixes (`AlaIchhe/dsh-antigravity-acp` `v1.3.15`–`v2.2.2`), ported selectively while preserving all local 3rdPartyProvider architectural invariants.

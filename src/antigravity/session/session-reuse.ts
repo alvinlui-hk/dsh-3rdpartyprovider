@@ -13,7 +13,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { ContentBlock, GenerateOptions, RequestMessage } from '@deepseek-ai/dsh-llm'
-import { isDirectUserRequest, isTurnDriverRequest } from './transcript.js'
+import { isCompactionCheckpointKind, isDirectUserRequest, isTurnDriverRequest } from './transcript.js'
 
 export const ROUTE_FINGERPRINT_VERSION = 3
 
@@ -55,7 +55,7 @@ export function isRetirableInjectedMessage(message: RequestMessage): boolean {
   if (message.role === 'developer') return true
   if (message.role !== 'user') return false
   if (isTurnDriverRequest(message)) return false
-  if (messageSourceKind(message) === 'compact-checkpoint') return false
+  if (isCompactionCheckpointKind(messageSourceKind(message))) return false
   const form = messageSourceForm(message)
   return form !== undefined && RETIRABLE_USER_CONTEXT_FORMS.has(form)
 }
@@ -139,9 +139,26 @@ export function systemMessagesDigest(messages: readonly RequestMessage[]): strin
   )).digest('hex')
 }
 
-/** 判断消息序列是否包含宿主上下文压缩产生的 `compact-checkpoint`。 */
+/** 判断消息序列是否包含宿主上下文压缩产生的检查点（含 `compact-checkpoint` / `spine-checkpoint` / `spine-fold`）。 */
 export function hasCompactionCheckpoint(messages: readonly RequestMessage[]): boolean {
-  return messages.some((message) => messageSourceKind(message) === 'compact-checkpoint')
+  return messages.some((message) => isCompactionCheckpointKind(messageSourceKind(message)))
+}
+
+/** 判断消息序列中最新一条 `role === 'assistant'` 消息是否来自非当前 provider（跨 provider 切回判定）。 */
+export function lastAssistantFromOtherProvider(
+  messages: readonly RequestMessage[],
+  currentProvider: string,
+): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!
+    if (message.role !== 'assistant') continue
+    const source = (message as { readonly source?: { readonly provider?: unknown } }).source
+    if (source && typeof source.provider === 'string' && source.provider.length > 0) {
+      return source.provider !== currentProvider
+    }
+    return false
+  }
+  return false
 }
 
 function stripImageOffloadedBlock(block: ContentBlock): unknown {

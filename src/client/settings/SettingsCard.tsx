@@ -222,6 +222,10 @@ export function ThirdPartySettingsCard({
     const offAgyAccount = api.agySubscribeAccountChanged?.(() => {
       void loadAgyState(false)
     })
+    const offDocUpdated = remote?.$on?.('settings/document-updated', () => {
+      void loadSettings()
+      void loadStates(false)
+    })
     const offRemote = remote?.$on?.('settings:updated', (ns?: string) => {
       if (isMatchingNamespaceId(ns, matchedNsRef.current)) {
         void loadSettings()
@@ -231,6 +235,7 @@ export function ThirdPartySettingsCard({
     return () => {
       offStates()
       offAgyAccount?.()
+      offDocUpdated?.()
       offRemote?.()
     }
   }, [api, remote, loadStates, loadAgyState, loadSettings])
