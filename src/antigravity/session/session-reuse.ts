@@ -204,6 +204,16 @@ export function hasPrunedOrOffloadedMutation(messages: readonly RequestMessage[]
   )
 }
 
+/** Exact, metadata-free text only. Extended blocks and custom serialization must keep stableJson semantics. */
+function singlePlainText(content: readonly ContentBlock[]): string | undefined {
+  if (content.length !== 1 || 'toJSON' in content) return undefined
+  const block = content[0]
+  if (block?.type !== 'text' || typeof block.text !== 'string' || 'toJSON' in block) return undefined
+  const keys = Object.keys(block)
+  if (keys.length !== 2 || !keys.includes('type') || !keys.includes('text')) return undefined
+  return block.text
+}
+
 /**
  * 精确校验单条历史消息是否与已发送原消息等价，或仅经历了 DSH 宿主确定性原地缩减：
  * - `system`：仅锚定槽位角色（兼容热重载刷新系统提示）；
@@ -213,9 +223,17 @@ export function hasPrunedOrOffloadedMutation(messages: readonly RequestMessage[]
  * - `assistant` / `developer`：必须严格全等。
  */
 export function historyMessageMatches(original: RequestMessage, candidate: RequestMessage): boolean {
+  if (original === candidate) return true
   if (original.role === 'system') return candidate.role === 'system'
   if (original.role !== candidate.role) return false
   if (messageId(original) !== messageId(candidate)) return false
+  if (original.role !== 'tool') {
+    const text = singlePlainText(original.content)
+    if (text !== undefined) {
+      const nextText = singlePlainText(candidate.content)
+      if (nextText !== undefined) return text === nextText
+    }
+  }
   if (stableJson(messageValue(original)) === stableJson(messageValue(candidate))) return true
 
   if (original.role === 'user' && candidate.role === 'user') {
@@ -276,6 +294,14 @@ export function messageFingerprint(message: RequestMessage): string {
   // `role === 'system'` 消息（换新 id 与微调段落）。此处仅锚定槽位角色，避免把宿主动态
   // 刷新系统提示误判为前缀改写/上下文压缩，从而触发破坏性的全量冷重放。
   if (message.role === 'system') return stableJson({ role: 'system' })
+  if (message.role !== 'tool') {
+    const text = singlePlainText(message.content)
+    if (text !== undefined) {
+      // Exactly the old canonical order at every level. Still use native JSON escaping,
+      // never cache by message ID: a host may rewrite the same ID between turns.
+      return JSON.stringify({ id: messageId(message), value: { content: [{ text, type: 'text' }], role: message.role } })
+    }
+  }
   return stableJson({ id: messageId(message), value: messageValue(message) })
 }
 
@@ -297,6 +323,11 @@ export function messageSkeletonFingerprint(message: RequestMessage): string {
     })
   }
   if (message.role === 'user') {
+    // The persisted user skeleton is flat (content/id/role), unlike the full id/value fingerprint.
+    const text = singlePlainText(message.content)
+    if (text !== undefined) {
+      return JSON.stringify({ content: [{ text, type: 'text' }], id: messageId(message), role: 'user' })
+    }
     return stableJson({
       id: messageId(message),
       role: 'user',
@@ -366,18 +397,17 @@ function resolveCoreOffset(
   if (expectedHash === undefined) return undefined
 
   const currentCore: RequestMessage[] = []
-  const coreIndices: number[] = []
-  for (let index = 0; index < messages.length; index += 1) {
+  let lastCoreIdx = -1
+  for (let index = 0; index < messages.length && currentCore.length < coreSentCount; index += 1) {
     const message = messages[index]!
     if (!isRetirableInjectedMessage(message)) {
       currentCore.push(message)
-      coreIndices.push(index)
+      lastCoreIdx = index
     }
   }
   if (currentCore.length < coreSentCount) return undefined
   if (hashCore(currentCore, coreSentCount) !== expectedHash) return undefined
 
-  const lastCoreIdx = coreSentCount === 0 ? -1 : coreIndices[coreSentCount - 1]!
   const known = sentDeveloperDigests ?? []
   let knownCursor = 0
 
@@ -430,7 +460,7 @@ export function resolveDeveloperRetirementOffset(
 
 /**
  * 统一对齐已发送历史前缀，返回紧接已发送区间的游标偏移：
- * 1. 优先 O(1) 严格 `prefixMatches`；
+ * 1. 优先按前缀顺序计算指纹并严格执行 `prefixMatches`；
  * 2. 内存持有 `sentMessages` 时，双指针逐条验证：允许 `system` 刷新、可退役注入退休、
  *    `dsh-compaction-tool-result-pruner` 标准中段裁剪与 `image/offload` 单调卸载，
  *    严格拒绝任何其它内容篡改或历史中插；

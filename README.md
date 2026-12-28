@@ -247,7 +247,7 @@ Qwen Token Plan、Z.ai、MiniMax 三個內置供應商嘅新模型（`qwen4-max`
 
 ## 開發與發佈
 
-現階段維持 **TypeScript + React**，優先改善餘額查詢可靠性，再按實測優化長會話。詳見[版本發展方向與技術決策](docs/roadmap.md)；已發佈功能以 [Changelog](CHANGELOG.md) 為準。
+現階段維持 **TypeScript + React**。本地版 2.6.0 包含 2.5.4 嘅餘額修正，並優化 Antigravity 長會話比對，沿用舊會話格式。詳見[版本發展方向](docs/roadmap.md)、[離線性能報告](docs/performance-2.6.0.md)同[版本紀錄](CHANGELOG.md)。
 
 ```bash
 npm ci
@@ -255,6 +255,7 @@ npm run typecheck   # Host + Client 雙 tsconfig 嚴格類型檢查
 npm run build       # tsc 編譯 Host + rolldown 打包 dist/client.js（零 node:* 檢查）
 npm test            # vitest 離線單元測試、RPC 契約與 React UI 測試（用本機假中轉伺服器，四組）
 npm run check       # 依序執行 typecheck → build → test
+npm run bench:session # 由源碼構建 Host，離線量度會話比對；唔讀真實歷史或啟動 agy
 npm pack            # 打包 .tgz
 ```
 

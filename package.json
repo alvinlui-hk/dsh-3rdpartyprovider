@@ -1,6 +1,6 @@
 {
   "name": "@alvinlui-hk/dsh-starapi",
-  "version": "2.5.4",
+  "version": "2.6.0",
   "displayName": "3rdPartyProvider",
   "description": "3rdPartyProvider for DSH: dedicated settings page, model visibility toggles, and composer balance/quota pill for third-party model relays and subscriptions (StarAPI Claude, StarAPI Codex, RC Claude, RC Codex, Grok xAI, Google Antigravity ACP, and the Qwen Token Plan / Z.ai / MiniMax coding plans with live model scanning, auto-filled model specs and quota).",
   "license": "MIT",
@@ -74,6 +74,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json --noEmit",
     "build": "tsc -p tsconfig.build.json && node scripts/build-client.mjs",
     "test": "vitest run",
+    "bench:session": "tsc -p tsconfig.build.json && node --expose-gc scripts/bench-session.mjs",
     "check": "npm run typecheck && npm run build && npm test",
     "prepublishOnly": "node -e \"if (process.env.GITHUB_ACTIONS !== 'true' && process.env.ALLOW_LOCAL_PUBLISH !== '1') { console.error('Refusing local npm publish: push a v* git tag to let .github/workflows/publish.yml publish with provenance (or set ALLOW_LOCAL_PUBLISH=1 to override).'); process.exit(1); }\""
   },
