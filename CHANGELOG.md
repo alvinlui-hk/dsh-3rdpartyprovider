@@ -2,13 +2,13 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
-## 2.6.0 — 2026-12-28 (local build)
+## 2.6.0 — 2026-12-28
 
 - **Antigravity session reuse:** serialize single plain-text blocks in the existing canonical key order, compare equivalent text directly, and stop collecting the cold-start prefix once it is complete. Extended blocks and tool records retain their original checks. No change to persisted fingerprints or route versions.
 - **Compatibility:** verify full and skeleton fingerprints against the v2.5.4 layout and a packed v2.5.4 cold-resume fixture. Cover changed text, metadata, tool identity and retired notices.
 - **Offline measurement:** `npm run bench:session` covers 13 synthetic scenarios. For 5,000 messages after notice retirement, median round p95 fell from 24.352 to 2.226 ms on one Windows x64 machine. This measures local alignment, not model response time. See the [method and results](docs/performance-2.6.0.md).
 
-## 2.5.4 — 2026-12-28 (local build)
+## 2.5.4 — 2026-12-28
 
 - **Relay usage:** distinguish access denial, unavailable endpoints, rate limits, server, transport, timeout, RPC and format failures. Only report the HTTP status, payload category and recognized diagnostic codes, not upstream body text. Preserve numeric zero. A 403 still requires the relay to authorize `/v1/usage`; this is not a claim that upstream access has been restored.
 - **Isolation:** separate StarAPI and RC reads by group, effective root and credential identity. Explicit groups never borrow sibling keys. Coalesce same-scope reads and discard superseded results after credential or configuration changes.

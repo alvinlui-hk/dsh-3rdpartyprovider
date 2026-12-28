@@ -78,7 +78,7 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 
 ## 安裝
 
-以下 npm 同 GitHub 安裝例子指向已發佈嘅 2.5.3。試用本地開發版請用對應版本嘅 `.tgz` 或由源碼構建，唔好同時安裝兩份。
+以下 npm 同 GitHub 安裝例子指向已發佈嘅 2.6.0，已包括 2.5.4 餘額修正。唔使先裝 2.5.4，亦唔好同時安裝兩份。
 
 需要 DeepSeek Harness **`0.3.0-rc.2` 或以上（已原生兼容 `0.3.x` 及 `0.4.0-rc.1` / `0.4.x`）**（2.5.0 起改用 React 19 客戶端運行時，唔再支援 DSH 0.2.x），同有 Web 介面嘅 profile（Desktop 或 `dsh web`）。插件係 DSH bundle，請用 DSH 插件管理器安裝；單獨喺其他資料夾執行 `npm install` 唔會將插件加入 DSH profile。
 
@@ -91,32 +91,32 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@2.5.3
+@alvinlui-hk/dsh-starapi@2.6.0
 ```
 
 或者用 CLI：
 
 ```bash
-dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.5.3
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.6.0
 ```
 
 `dsh plugin` 後面嘅參數會直接傳俾 pnpm。如果 `dsh` 唔喺 PATH，Windows 嘅 launcher 喺 `%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`（macOS 位置未核實，請喺 app bundle 入面搵）。
 
-安裝後確認版本係 `2.5.3`，而且只有一個 `starapi` entry。
+安裝後確認版本係 `2.6.0`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
 
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
 
 ```text
-https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.5.3/alvinlui-hk-dsh-starapi-2.5.3.tgz
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.6.0/alvinlui-hk-dsh-starapi-2.6.0.tgz
 ```
 
 如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法三：用 DSH 入面嘅 Agent
 
-要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.5.3` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.5.3、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.6.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.6.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
 
 ### 方法四：由本地源碼構建安裝
 
@@ -247,7 +247,7 @@ Qwen Token Plan、Z.ai、MiniMax 三個內置供應商嘅新模型（`qwen4-max`
 
 ## 開發與發佈
 
-現階段維持 **TypeScript + React**。本地版 2.6.0 包含 2.5.4 嘅餘額修正，並優化 Antigravity 長會話比對，沿用舊會話格式。詳見[版本發展方向](docs/roadmap.md)、[離線性能報告](docs/performance-2.6.0.md)同[版本紀錄](CHANGELOG.md)。
+現階段維持 **TypeScript + React**。2.6.0 包含 2.5.4 嘅餘額修正，並優化 Antigravity 長會話比對，沿用舊會話格式。詳見[版本發展方向](docs/roadmap.md)、[離線性能報告](docs/performance-2.6.0.md)同[版本紀錄](CHANGELOG.md)。
 
 ```bash
 npm ci
