@@ -3,7 +3,7 @@
  * - Preserves every v1.3.3 probe, classifier, context window, repair, retry, and race regression test;
  * - Adds v2.0.0 tests for `hiddenModels` live `.volatile()` toggling (including hiding 100% of models),
  *   `CatalogStore` disk persistence, `ProviderBackend` Option B seam, `StarapiRemoteService` RPC codecs,
- *   gateway-shared `/v1/usage` caching, and `testModel` streaming & redaction.
+ *   isolated `/v1/usage` caching, and `testModel` streaming & redaction.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -71,12 +71,14 @@ function createHarness(
     reloadOnEdit = false,
     config = {},
     cacheDir = null,
+    fetchImpl,
     llmStream,
   }: {
     storedKeys?: Record<string, string>
     reloadOnEdit?: boolean
     config?: ThirdPartyHostConfig
     cacheDir?: string | null
+    fetchImpl?: typeof fetch
     llmStream?: (req: {
       provider: string
       model: string
@@ -146,7 +148,7 @@ function createHarness(
     },
   }
 
-  const controller = createController(ctx, liveConfig, { cacheDir })
+  const controller = createController(ctx, liveConfig, { cacheDir, fetchImpl })
 
   const connectAndWait = async (group: GroupId, key?: string): Promise<GroupStateView> => {
     await controller.startConnect(group, key)
@@ -567,7 +569,7 @@ describe('v2.0.0 new features: hiddenModels, CatalogStore persistence, ProviderB
     expect(h.providers()['starapi-claude']).toBeUndefined()
   })
 
-  it('deduplicates and caches gateway /v1/usage across shared wallets, and forces refresh on demand', async () => {
+  it('deduplicates /v1/usage only within each group, and forces refresh on demand', async () => {
     const beforeHits = fake.stats.usageHits
     const h = createHarness(
       {},
@@ -577,22 +579,161 @@ describe('v2.0.0 new features: hiddenModels, CatalogStore persistence, ProviderB
       },
     )
 
-    const [u1, u2] = await Promise.all([
+    const [u1, u2, u3] = await Promise.all([
       h.controller.readUsage({ gateway: 'starapi', group: 'claude' }),
       h.controller.readUsage({ gateway: 'starapi', group: 'codex' }),
+      h.controller.readUsage({ group: 'claude', force: true }),
     ])
-    expect(u1.status).toBe('ok')
-    expect(u1.balance).toBe(12.345)
-    expect(u2.balance).toBe(12.345)
-    expect(fake.stats.usageHits - beforeHits).toBe(1)
+    expect(u1).toMatchObject({ status: 'ok', group: 'claude', balance: 12.345, scopeId: expect.any(String) })
+    expect(u2).toMatchObject({ status: 'ok', group: 'codex', balance: 12.345, scopeId: expect.any(String) })
+    expect(u1.scopeId).not.toBe(u2.scopeId)
+    expect(u3).toEqual(u1)
+    expect(fake.stats.usageHits - beforeHits).toBe(2)
 
     // Cached read makes 0 network hits
     await h.controller.readUsage({ gateway: 'starapi', group: 'codex' })
-    expect(fake.stats.usageHits - beforeHits).toBe(1)
+    expect(fake.stats.usageHits - beforeHits).toBe(2)
 
     // Forced read makes 1 fresh hit
-    await h.controller.readUsage({ gateway: 'starapi', force: true })
-    expect(fake.stats.usageHits - beforeHits).toBe(2)
+    const forced = await h.controller.readUsage({ gateway: 'starapi', force: true })
+    expect(forced.scopeId).toBe(u1.scopeId)
+    expect(fake.stats.usageHits - beforeHits).toBe(3)
+  })
+
+  it('never borrows sibling credentials for an explicit relay group or after a 403', async () => {
+    const urls: string[] = []
+    const h = createHarness({}, {
+      storedKeys: { RC_CODEX_API_KEY: RC_CODEX_KEY },
+      config: { roots: { 'rc-claude': 'https://a.invalid', 'rc-codex': 'https://b.invalid' } },
+      fetchImpl: async (url) => {
+        urls.push(String(url))
+        return String(url).startsWith('https://a.invalid/')
+          ? Response.json({ code: 'DENIED' }, { status: 403 })
+          : Response.json({ balance: 0 })
+      },
+    })
+    const missing = await h.controller.readUsage({ gateway: 'rc', group: 'rc-claude' })
+    expect(missing).toMatchObject({ status: 'error', group: 'rc-claude', error: { code: 'NO_KEY' } })
+    expect(missing.scopeId).toBeUndefined()
+    expect(urls).toHaveLength(0)
+    const fallback = await h.controller.readUsage({ gateway: 'rc' })
+    expect(fallback).toMatchObject({ status: 'ok', group: 'rc-codex', balance: 0 })
+    h.refs.set('RC_CLAUDE_API_KEY', RC_KEY)
+    const [denied, ok] = await Promise.all([
+      h.controller.readUsage({ gateway: 'rc' }),
+      h.controller.readUsage({ group: 'rc-codex', force: true }),
+    ])
+    expect(denied).toMatchObject({ status: 'error', group: 'rc-claude', balance: null, scopeId: expect.any(String) })
+    expect(ok).toMatchObject({ status: 'ok', group: 'rc-codex', balance: 0, scopeId: fallback.scopeId })
+    expect(ok.scopeId).not.toBe(denied.scopeId)
+    expect(urls.sort()).toEqual(['https://a.invalid/v1/usage', 'https://b.invalid/v1/usage', 'https://b.invalid/v1/usage'])
+  })
+
+  it('scopes a relay value to the normalized root and active credential, never restoring old data after failed refresh', async () => {
+    let hits = 0
+    const h = createHarness({}, {
+      storedKeys: { STARAPI_CLAUDE_API_KEY: CLAUDE_KEY },
+      config: { baseURL: 'https://first.invalid/v1/' },
+      fetchImpl: async () => ++hits === 2 ? Response.json({}, { status: 403 }) : Response.json({ balance: hits }),
+    })
+    const read = (force = false) => h.controller.readUsage({ group: 'claude', force })
+    const original = await read()
+    h.liveConfig.baseURL = 'https://first.invalid'
+    expect(await read()).toEqual(original)
+    const denied = await read(true)
+    expect(denied).toMatchObject({ status: 'error', error: { code: 'USAGE_FORBIDDEN' }, balance: null, scopeId: original.scopeId })
+    expect(await read()).toEqual(denied)
+    expect(hits).toBe(2)
+    expect(await read(true)).toMatchObject({ balance: 3, scopeId: original.scopeId })
+    h.liveConfig.baseURL = 'https://second.invalid'
+    const mirror = await read()
+    expect(mirror.balance).toBe(4)
+    expect(mirror.scopeId).not.toBe(original.scopeId)
+    h.refs.set('STARAPI_CLAUDE_API_KEY', CODEX_KEY)
+    const rotated = await read()
+    expect(rotated.balance).toBe(5)
+    expect(rotated.scopeId).not.toBe(mirror.scopeId)
+    expect(JSON.stringify(rotated)).not.toContain(CODEX_KEY)
+    expect(JSON.stringify(rotated)).not.toContain('second.invalid')
+    h.refs.delete('STARAPI_CLAUDE_API_KEY')
+    expect(await read()).toMatchObject({ error: { code: 'NO_KEY' }, balance: null })
+    h.refs.set('STARAPI_CLAUDE_API_KEY', CODEX_KEY)
+    expect((await read()).scopeId).not.toBe(rotated.scopeId)
+    expect(hits).toBe(6)
+  })
+
+  it.each(['key', 'root', 'invalidate'] as const)('discards a late /v1/usage response after %s changes', async (change) => {
+    let finish!: (response: Response) => void
+    const delayed = new Promise<Response>((resolve) => { finish = resolve })
+    let started!: () => void
+    const sent = new Promise<void>((resolve) => { started = resolve })
+    let hits = 0
+    const h = createHarness({}, {
+      storedKeys: { STARAPI_CLAUDE_API_KEY: CLAUDE_KEY },
+      fetchImpl: async () => {
+        if (++hits !== 1) return Response.json({ balance: 2 })
+        started()
+        return delayed
+      },
+    })
+    const read = () => h.controller.readUsage({ group: 'claude' })
+    const obsolete = read()
+    await sent
+    if (change === 'key') h.refs.set('STARAPI_CLAUDE_API_KEY', CODEX_KEY)
+    if (change === 'root') h.liveConfig.baseURL = 'https://second.invalid'
+    if (change === 'invalidate') h.controller.invalidateUsageCache('starapi')
+    const current = await read()
+    expect(current.balance).toBe(2)
+    finish(Response.json({ balance: 1 }))
+    expect(await obsolete).toMatchObject({ status: 'error', error: { code: 'USAGE_SCOPE_CHANGED' }, balance: null })
+    expect(await read()).toEqual(current)
+    expect(hits).toBe(2)
+  })
+
+  it('ignores a superseded credential lookup before it can query the previous account', async () => {
+    let hits = 0
+    const h = createHarness({}, {
+      storedKeys: { STARAPI_CLAUDE_API_KEY: CODEX_KEY },
+      fetchImpl: async () => Response.json({ balance: ++hits }),
+    })
+    const resolve = h.ctx.credentials.resolve
+    let finish!: (result: { value: string }) => void
+    h.ctx.credentials.resolve = () => new Promise((done) => { finish = done })
+    const read = () => h.controller.readUsage({ group: 'claude' })
+    const obsolete = read()
+    h.ctx.credentials.resolve = resolve
+    const current = await read()
+    finish({ value: CLAUDE_KEY })
+    expect(await obsolete).toMatchObject({ error: { code: 'USAGE_SCOPE_CHANGED' }, balance: null })
+    expect(await read()).toEqual(current)
+    expect(hits).toBe(1)
+  })
+
+  it.each(['initial key', 'final key', 'final root'] as const)('redacts and invalidates after a failed %s lookup', async (failure) => {
+    let hits = 0
+    const h = createHarness({}, {
+      storedKeys: { STARAPI_CLAUDE_API_KEY: CLAUDE_KEY },
+      fetchImpl: async () => {
+        if (++hits === 2 && failure === 'final root') h.liveConfig.baseURL = 'private-mirror-url'
+        return Response.json({ balance: hits })
+      },
+    })
+    const read = (force = false) => h.controller.readUsage({ group: 'claude', force })
+    const original = await read()
+    const resolve = h.ctx.credentials.resolve
+    h.ctx.credentials.resolve = async (ref) => {
+      if (failure === 'initial key' || (failure === 'final key' && hits === 2)) throw Error('sensitive lookup detail')
+      return resolve(ref)
+    }
+    const failed = await read(failure !== 'initial key')
+    expect(failed).toMatchObject({ status: 'error', balance: null, error: { code: failure === 'final root' ? 'BAD_BASE_URL' : 'USAGE_RPC' } })
+    expect(failed.scopeId).toBeUndefined()
+    expect(JSON.stringify(failed)).not.toMatch(/sensitive lookup detail|private-mirror-url/)
+    h.ctx.credentials.resolve = resolve
+    h.liveConfig.baseURL = undefined
+    const next = await read()
+    expect(next.status).toBe('ok')
+    expect(next.scopeId).not.toBe(original.scopeId)
   })
 
   it('streams testModel through DSH llm service and redacts any echoed secret', async () => {

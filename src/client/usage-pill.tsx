@@ -99,11 +99,10 @@ export function ThirdPartyUsagePill({
   const activeMeta = activeGroup ? GROUP_META[activeGroup] : undefined
   const gateway = activeMeta?.gateway
 
-  const [pillCfg, setPillCfg] = React.useState(() => api.getPillConfig())
-  React.useEffect(() => api.subscribePillConfig(setPillCfg), [api])
+  const pillCfg = React.useSyncExternalStore(api.subscribePillConfig, api.getPillConfig, api.getPillConfig)
 
   const [data, setData] = React.useState<UsageSnapshot | null>(() =>
-    gateway ? api.getCachedGatewayUsage(gateway) : null,
+    gateway ? api.getCachedGatewayUsage(gateway, activeGroup) : null,
   )
   const [agyData, setAgyData] = React.useState<QuotaSnapshot | null>(
     () => api.agyGetCachedCurrentQuota?.() ?? null,
@@ -117,19 +116,21 @@ export function ThirdPartyUsagePill({
     let lastAttemptAt = 0
     let seqCounter = 0
 
-    setData(api.getCachedGatewayUsage(gateway))
+    setRefreshing(false)
+    setData(api.getCachedGatewayUsage(gateway, activeGroup))
 
     const load = async (force: boolean) => {
       const seq = ++seqCounter
+      if (!api.getPillConfig().enabled) return
       lastAttemptAt = Date.now()
       if (alive && force) setRefreshing(true)
       try {
         const next = await api.readGatewayUsage(gateway, { group: activeGroup, force })
         if (alive && seq === seqCounter) setData(next)
-      } catch (err) {
+      } catch {
         if (alive && seq === seqCounter) {
           setData((prev) =>
-            prev?.status === 'ok'
+            gateway !== 'starapi' && gateway !== 'rc' && prev?.status === 'ok' && prev.group === activeGroup
               ? prev
               : {
                   status: 'error',
@@ -140,12 +141,12 @@ export function ThirdPartyUsagePill({
                   unit: null,
                   todayRequests: null,
                   todayTokens: null,
-                  error: { code: 'NETWORK', detail: err instanceof Error ? err.message : String(err) },
+                  error: { code: 'USAGE_RPC', detail: '' },
                 },
           )
         }
       } finally {
-        if (alive && force && seq === seqCounter) setRefreshing(false)
+        if (alive && seq === seqCounter) setRefreshing(false)
       }
     }
 
@@ -153,8 +154,13 @@ export function ThirdPartyUsagePill({
     void load(false)
 
     const offUsage = api.subscribeGatewayUsage(gateway, (next) => {
-      if (alive) setData(next)
-    })
+      if (!alive) return
+      setData(next)
+      if (next === null && (gateway === 'starapi' || gateway === 'rc')) {
+        setRefreshing(false)
+        void load(false)
+      }
+    }, activeGroup)
     const offStates = api.subscribeStatesChanged(() => {
       if (alive) void load(false)
     })
@@ -348,14 +354,11 @@ export function ThirdPartyUsagePill({
 
   if (!activeGroup || !activeMeta || !pillCfg.enabled) return null
 
-  // Guard synchronous render frames across gateway switches before `useEffect` resets `data`:
-  // never interpret a Coding Plan snapshot under Grok's UI branch (or vice versa).
-  const activeData =
-    data && data.gateway === gateway
-      ? data
-      : gateway
-        ? api.getCachedGatewayUsage(gateway)
-        : null
+  // A relay can be invalidated while this pill is disabled or on another route. Its
+  // scoped cache, including an empty entry, wins over pre-effect local state.
+  const relay = gateway === 'starapi' || gateway === 'rc'
+  const candidate = !relay && data?.group === activeGroup ? data : api.getCachedGatewayUsage(activeMeta.gateway, activeGroup)
+  const activeData = candidate?.gateway === gateway && candidate?.group === activeGroup ? candidate : null
 
   // Built-in catalog providers report coding-plan quota; the host adapts it into `subscription`.
   // Rendered like Antigravity: one mini bar per quota window, headline = the least remaining.
@@ -488,11 +491,12 @@ export function ThirdPartyUsagePill({
   const subProducts = sub && Array.isArray(sub.products) ? sub.products : []
   const relayName = isSubscription ? (sub?.plan || 'Grok') : activeMeta.relayLabel
   const failed = activeData?.status === 'error' && (isSubscription ? !sub : activeData.balance === null)
+  const stale = !isSubscription && activeData?.status === 'ok' && activeData.error !== undefined
   // Grok reports `percent` as USED; the v1.x kit uses REMAINING semantics for percent/tone.
   const subRemaining = sub ? Math.min(100, Math.max(0, Math.round(100 - sub.percent))) : undefined
 
   const valueText = failed
-    ? t('usage.failed')
+    ? t(activeData.error?.code === 'USAGE_FORBIDDEN' ? 'usage.forbidden' : 'usage.failed')
     : !activeData
       ? t('usage.loading')
       : isSubscription
@@ -500,7 +504,7 @@ export function ThirdPartyUsagePill({
           ? `${subRemaining}%`
           : t('usage.unknown')
         : activeData.balance !== null
-          ? formatBalance(activeData.balance, activeData.unit)
+          ? `${formatBalance(activeData.balance, activeData.unit)}${stale ? ` · ${t('usage.stale')}` : ''}`
           : t('usage.unknown')
 
   const tone: Tone = isSubscription
@@ -511,7 +515,7 @@ export function ThirdPartyUsagePill({
         : sub
           ? resolveQuotaTone(subRemaining)
           : 'default'
-    : resolveBalanceTone(activeData)
+    : stale ? 'warn' : resolveBalanceTone(activeData)
 
   const ariaSummary = `${relayName} ${valueText}`
   const periodLabel =
@@ -543,6 +547,7 @@ export function ThirdPartyUsagePill({
       <div style={{ display: 'grid', gap: '8px' }}>
         {activeData?.error ? (
           <Notice kind="error">
+            {stale ? <div>{t('usage.staleAt', { time: formatShortTime(activeData.updatedAt) })}</div> : null}
             {formatErrorText(t, { code: activeData.error.code, detail: activeData.error.detail }, activeMeta.relayLabel)}
           </Notice>
         ) : null}
@@ -588,7 +593,7 @@ export function ThirdPartyUsagePill({
             <KeyValueRow
               label={t('usage.todayRequests')}
               value={
-                activeData && activeData.todayRequests !== null
+                !stale && activeData && activeData.todayRequests !== null
                   ? t('usage.requestsValue', { count: activeData.todayRequests })
                   : '—'
               }
@@ -596,12 +601,11 @@ export function ThirdPartyUsagePill({
             <KeyValueRow
               label={t('usage.todayTokens')}
               value={
-                activeData && activeData.todayTokens !== null
+                !stale && activeData && activeData.todayTokens !== null
                   ? t('usage.tokensValue', { tokens: formatTokens(activeData.todayTokens) })
                   : '—'
               }
             />
-            <span style={DESC_STYLE}>{t('usage.sharedWallet', { relay: activeMeta.relayLabel })}</span>
           </>
         )}
       </div>

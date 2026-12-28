@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 /**
  * React component tests for `ThirdPartySettingsCard` (3 tabs, model toggles, advanced settings)
- * and `ThirdPartyUsagePill` (route filtering, wallet sharing, disable toggle).
+ * and `ThirdPartyUsagePill` (route filtering, isolated balances, disable toggle).
  */
 import React from 'react'
 import TestRenderer, { act } from 'react-test-renderer'
+import { ComposerQuotaPill } from 'dsh-provider-ui'
 import { describe, expect, it } from 'vitest'
 import { GROUP_IDS, GROUP_META, modelHideKey } from '../src/shared/rpc-contract.js'
 import type {
@@ -15,6 +16,8 @@ import type {
   UsageSnapshot,
 } from '../src/shared/rpc-contract.js'
 import type { PillConfigSnapshot, StarapiClientApi } from '../src/client/remote.js'
+import { createStarapiClientApi } from '../src/client/remote.js'
+import { formatShortTime } from '../src/client/i18n.js'
 import { ThirdPartySettingsCard } from '../src/client/settings/SettingsCard.js'
 import { ThirdPartyUsagePill } from '../src/client/usage-pill.js'
 import { composerSlotProps, settingsSlotProps } from './helpers/slot-props.js'
@@ -48,8 +51,8 @@ function createFakeClientApi(initialGroups?: Partial<Record<GroupId, GroupStateV
   let pillCfg: PillConfigSnapshot = { enabled: true, pollMinutes: 5 }
   const pillListeners = new Set<(c: PillConfigSnapshot) => void>()
   const stateListeners = new Set<() => void>()
-  const usageCache = new Map<GatewayId, UsageSnapshot>()
-  const usageListeners = new Map<GatewayId, Set<(s: UsageSnapshot | null) => void>>()
+  const usageCache = new Map<GatewayId | GroupId, UsageSnapshot>()
+  const usageListeners = new Map<GatewayId | GroupId, Set<(s: UsageSnapshot | null) => void>>()
   let usageCalls = 0
 
   const api: StarapiClientApi = {
@@ -81,8 +84,9 @@ function createFakeClientApi(initialGroups?: Partial<Record<GroupId, GroupStateV
       failure: null,
     }),
     readGatewayUsage: async (gateway, opts) => {
-      if (!opts?.force && usageCache.has(gateway)) {
-        return usageCache.get(gateway)!
+      const key = opts?.group ?? gateway
+      if (!opts?.force && usageCache.has(key)) {
+        return usageCache.get(key)!
       }
       usageCalls += 1
       const snap: UsageSnapshot =
@@ -110,22 +114,22 @@ function createFakeClientApi(initialGroups?: Partial<Record<GroupId, GroupStateV
               gateway,
               group: opts?.group ?? (gateway === 'starapi' ? 'claude' : 'rc-claude'),
               updatedAt: '2026-12-08T00:00:00Z',
-              balance: gateway === 'starapi' ? 12.35 : 88.5,
+              balance: gateway === 'starapi' ? (opts?.group === 'codex' ? 2 : 12.35) : 88.5,
               unit: 'USD',
               todayRequests: 9,
               todayTokens: 5400,
             }
-      usageCache.set(gateway, snap)
-      const set = usageListeners.get(gateway)
+      usageCache.set(key, snap)
+      const set = usageListeners.get(key)
       if (set) for (const fn of set) fn(snap)
       return snap
     },
-    getCachedGatewayUsage: (gw) => usageCache.get(gw) ?? null,
-    subscribeGatewayUsage: (gw, fn) => {
-      let set = usageListeners.get(gw)
+    getCachedGatewayUsage: (gw, group) => usageCache.get(group ?? gw) ?? null,
+    subscribeGatewayUsage: (gw, fn, group) => {
+      let set = usageListeners.get(group ?? gw)
       if (!set) {
         set = new Set()
-        usageListeners.set(gw, set)
+        usageListeners.set(group ?? gw, set)
       }
       set.add(fn)
       return () => set?.delete(fn)
@@ -326,7 +330,7 @@ describe('Web Client TSX components', () => {
     })
   })
 
-  it('renders ThirdPartyUsagePill only for StarAPI/RC routes, shares wallet cache across sibling groups, and hides when disabled', async () => {
+  it('renders ThirdPartyUsagePill with separate relay group balances and hides when disabled', async () => {
     const { api, getUsageCalls } = createFakeClientApi()
     let currentRoute = { provider: 'deepseek', model: 'deepseek-chat' }
     const storeListeners = new Set<() => void>()
@@ -356,13 +360,14 @@ describe('Web Client TSX components', () => {
     expect(JSON.stringify(renderer.toJSON())).toContain('$12.35')
     expect(getUsageCalls()).toBe(1)
 
-    // Switch to sibling `starapi-codex` -> reuses cached StarAPI wallet without a second RPC call!
+    // A sibling can use a different account or mirror.
     await act(async () => {
       currentRoute = { provider: 'starapi-codex', model: 'gpt-6.1-sol' }
       for (const fn of storeListeners) fn()
     })
-    expect(JSON.stringify(renderer.toJSON())).toContain('$12.35')
-    expect(getUsageCalls()).toBe(1)
+    expect(JSON.stringify(renderer.toJSON())).toContain('$2.00')
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('$12.35')
+    expect(getUsageCalls()).toBe(2)
 
     // Disable pill via settings -> hides immediately
     await act(async () => {
@@ -373,6 +378,82 @@ describe('Web Client TSX components', () => {
     await act(async () => {
       renderer.unmount()
     })
+  })
+
+  it('marks stale balances with the last successful time and never carries them over to another scope', async () => {
+    const success: UsageSnapshot = {
+      status: 'ok', gateway: 'starapi', group: 'codex', scopeId: 'one', balance: 0, unit: 'USD',
+      updatedAt: '2026-12-08T00:00:00Z', todayRequests: 2, todayTokens: 50,
+    }
+    let response = success
+    const face = { getAllStates: async () => ({}), readUsage: async () => response }
+    const api = createStarapiClientApi({ get: () => face })
+    const store = {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ current: { provider: 'starapi-codex', model: 'gpt-6.1-sol' } }),
+    }
+    let renderer!: TestRenderer.ReactTestRenderer
+    await act(async () => {
+      renderer = TestRenderer.create(<ThirdPartyUsagePill {...composerSlotProps} store={store} api={api} />)
+    })
+    const pill = () => renderer.root.findByType(ComposerQuotaPill).props
+    expect(pill().ariaLabel).toBe('StarAPI $0.00')
+    response = {
+      ...success, status: 'error', balance: null, updatedAt: '2026-12-09T00:00:00Z',
+      error: { code: 'USAGE_FORBIDDEN', detail: 'HTTP 403 (JSON)' },
+    }
+    await act(async () => { pill().onRefresh() })
+    expect(pill().ariaLabel).toContain('$0.00 · 舊值')
+    expect(pill().tone).toBe('warn')
+    // Render the body independently: the popover portal is closed by default.
+    let details!: TestRenderer.ReactTestRenderer
+    await act(async () => { details = TestRenderer.create(pill().children) })
+    expect(nodeText(details.root)).toContain(`刷新失敗 · 上次成功：${formatShortTime(success.updatedAt)}`)
+    expect(nodeText(details.root)).toContain('HTTP 403 (JSON)')
+    expect(nodeText(details.root)).not.toContain('2 次')
+    expect(nodeText(details.root)).not.toContain('Token50')
+    await act(async () => { details.unmount() })
+    response = { ...response, scopeId: 'two' }
+    await act(async () => { api.invalidateRelayUsage?.() })
+    expect(pill().ariaLabel).toBe('StarAPI 查詢被拒')
+    expect(pill().tone).toBe('error')
+    await act(async () => { renderer.unmount() })
+  })
+
+  it('does not flash a cleared balance on the first render after re-enabling the pill', async () => {
+    const snapshot: UsageSnapshot = {
+      status: 'ok', gateway: 'rc', group: 'rc-claude', scopeId: 'old', balance: 91, unit: 'USD',
+      updatedAt: '2026-12-08T00:00:00Z', todayRequests: null, todayTokens: null,
+    }
+    let respond!: (value: UsageSnapshot) => void
+    const pending = new Promise<UsageSnapshot>((resolve) => { respond = resolve })
+    let initial = true
+    const face = { getAllStates: async () => ({}), readUsage: async () => initial ? snapshot : pending }
+    const api = createStarapiClientApi({ get: () => face })
+    const store = {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ current: { provider: 'rc-claude', model: 'claude-opus-5-5' } }),
+    }
+    let renderer!: TestRenderer.ReactTestRenderer
+    const commits: string[] = []
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <React.Profiler id="relay" onRender={() => { commits.push(JSON.stringify(renderer.toJSON())) }}>
+          <ThirdPartyUsagePill {...composerSlotProps} store={store} api={api} />
+        </React.Profiler>,
+      )
+    })
+    expect(commits.join('')).toContain('$91.00')
+    await act(async () => { api.setPillConfig({ enabled: false, pollMinutes: 0 }) })
+    initial = false
+    api.invalidateRelayUsage?.()
+    commits.length = 0
+    await act(async () => { api.setPillConfig({ enabled: true, pollMinutes: 0 }) })
+    expect(commits.join('')).toContain('讀取緊')
+    expect(commits.join('')).not.toContain('$91.00')
+    await act(async () => { respond({ ...snapshot, scopeId: 'new', balance: 5 }) })
+    expect(JSON.stringify(renderer.toJSON())).toContain('$5.00')
+    await act(async () => { renderer.unmount() })
   })
 
   it('v2.0.1: calls syncVisibility after a hiddenModels toggle and shows the per-group lastSync status', async () => {

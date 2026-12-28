@@ -55,7 +55,7 @@ export async function relayRequest(
   root: string,
   path: string,
   { key, body, timeoutMs, style = 'bearer', fetchImpl = fetch, signal }: RelayRequestOptions,
-): Promise<RelayHttpResult> {
+): Promise<RelayHttpResult & { bodyKind?: 'JSON' | 'HTML' | 'empty' | 'text' | 'unreadable' }> {
   if (signal?.aborted) {
     return { status: 0, errorType: 'aborted', message: 'probe aborted', json: undefined }
   }
@@ -96,15 +96,22 @@ export async function relayRequest(
   }
 
   let text = ''
+  let unreadable = false
   try {
     text = await response.text()
-  } catch {
-    /* unreadable body treated as empty */
+  } catch (error) {
+    if (path === '/v1/usage' && response.status === 200) {
+      const timedOut = timeoutSignal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+      return { status: 0, errorType: timedOut ? 'timeout' : 'network', message: 'body read failed', json: undefined }
+    }
+    unreadable = true
   }
 
   let json: Record<string, unknown> | undefined
+  let validJson = false
   try {
     const parsed: unknown = JSON.parse(text)
+    validJson = true
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
       json = parsed as Record<string, unknown>
     }
@@ -125,6 +132,8 @@ export async function relayRequest(
 
   return {
     status: response.status,
+    bodyKind: unreadable ? 'unreadable' : validJson ? 'JSON' : !text.trim() ? 'empty'
+      : /^\s*</.test(text) || /text\/html/i.test(response.headers?.get('content-type') ?? '') ? 'HTML' : 'text',
     json,
     errorType: typeof rawType === 'string' ? rawType : undefined,
     message: redact(errorMessage, [key]),
@@ -358,6 +367,20 @@ export interface RawRelayUsage {
   todayTokens: number | null
 }
 
+// Never forward arbitrary upstream messages, proxy pages or client-supplied error labels to the UI.
+const USAGE_REASONS = new Set([
+  'PERMISSION_DENIED', 'ACCESS_DENIED', 'FORBIDDEN', 'INSUFFICIENT_PERMISSIONS', 'INSUFFICIENT_SCOPE',
+  'API_KEY_DISABLED', 'API_KEY_EXPIRED', 'API_KEY_REQUIRED', 'INVALID_API_KEY', 'IP_NOT_ALLOWED',
+  'RATE_LIMIT_EXCEEDED', 'INSUFFICIENT_QUOTA', 'QUOTA_EXCEEDED', 'ACCOUNT_DISABLED', 'GROUP_DISABLED',
+])
+
+function usageNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value !== 'string' || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
+
 /** Query `GET /v1/usage` on a relay root and sanitize numeric fields. */
 export async function fetchRelayUsage(
   root: string,
@@ -365,26 +388,31 @@ export async function fetchRelayUsage(
   fetchImpl: typeof fetch = fetch,
 ): Promise<RawRelayUsage> {
   const result = await relayRequest(root, '/v1/usage', { key, timeoutMs: LIST_TIMEOUT_MS, fetchImpl })
-  if (result.status === 401) throw new StarapiError('KEY_INVALID', 'Relay refused the key')
-  if (result.status === 0) throw new StarapiError('NETWORK', result.message)
-  if (result.status !== 200 || result.json === undefined) {
-    throw new StarapiError('UPSTREAM', `usage HTTP ${result.status}`)
+  const { status, json } = result
+  if (status === 0) {
+    if (result.errorType === 'timeout') throw new StarapiError('USAGE_TIMEOUT', 'usage timeout')
+    throw new StarapiError('NETWORK', 'usage request failed')
   }
-  const toNum = (val: unknown): number | null => {
-    if (val === null || val === undefined || val === '') return null
-    const num = Number(val)
-    return Number.isFinite(num) ? num : null
+  const reason = result.errorType?.toUpperCase()
+  const detail = `usage HTTP ${status} (${result.bodyKind}${reason && USAGE_REASONS.has(reason) ? `, ${reason}` : ''})`
+  if (status !== 200) {
+    const code = status === 401 ? 'KEY_INVALID' : status === 403 ? 'USAGE_FORBIDDEN'
+      : status === 404 ? 'USAGE_NOT_FOUND' : status === 429 ? 'USAGE_RATE_LIMIT'
+        : status >= 500 ? 'USAGE_SERVER_ERROR' : 'UPSTREAM'
+    throw new StarapiError(code, detail)
   }
-  const usageObj = result.json.usage && typeof result.json.usage === 'object'
-    ? (result.json.usage as Record<string, unknown>)
+  const balance = usageNumber(json?.balance) ?? usageNumber(json?.remaining)
+  if (!json || balance === null || json.success === false || json.error) throw new StarapiError('USAGE_FORMAT', detail)
+  const usageObj = json.usage && typeof json.usage === 'object'
+    ? (json.usage as Record<string, unknown>)
     : undefined
   const today = usageObj?.today && typeof usageObj.today === 'object'
     ? (usageObj.today as Record<string, unknown>)
     : undefined
   return {
-    balance: toNum(result.json.balance ?? result.json.remaining),
-    unit: typeof result.json.unit === 'string' ? result.json.unit : null,
-    todayRequests: toNum(today?.requests),
-    todayTokens: toNum(today?.total_tokens),
+    balance,
+    unit: typeof json.unit === 'string' && /^[a-zA-Z]{1,8}$|^[$¥€£]$/.test(json.unit) ? json.unit : null,
+    todayRequests: usageNumber(today?.requests),
+    todayTokens: usageNumber(today?.total_tokens),
   }
 }

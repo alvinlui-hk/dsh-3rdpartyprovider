@@ -1,7 +1,8 @@
 /**
  * Host domain controller: coordinates probing, `ProviderBackend` profile synchronization,
- * `hiddenModels` filtering, gateway-deduplicated `/v1/usage` caching, and `testModel` calls.
+ * `hiddenModels` filtering, scope-deduplicated `/v1/usage` caching, and `testModel` calls.
  */
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import {
   AGY_PROVIDER_ID,
   CATALOG_GROUP_IDS,
@@ -101,6 +102,26 @@ interface UsageCacheEntry {
   inflightForced?: boolean
 }
 
+interface RelayUsageEntry extends UsageCacheEntry {
+  /** Host-local equality tag, never exported to clients or persisted. */
+  readonly identity: string
+  readonly scopeId: string
+}
+
+interface RelayUsageSlot {
+  issued: number
+  resolved: number
+  entry?: RelayUsageEntry
+}
+
+function relayFailure(family: FamilyDefinition, code: string, detail: string, scopeId?: string): UsageSnapshot {
+  return {
+    status: 'error', gateway: family.gateway, group: family.id, updatedAt: new Date().toISOString(),
+    ...(scopeId ? { scopeId } : {}),
+    balance: null, unit: null, todayRequests: null, todayTokens: null, error: { code, detail },
+  }
+}
+
 export interface ControllerOptions {
   ctx: HostContextLike
   backend: ProviderBackend
@@ -139,6 +160,8 @@ export class ThirdPartyController {
   }
   private _grokAttempt: GrokAttemptState | undefined
   private readonly _usageCache = new Map<GatewayId, UsageCacheEntry>()
+  private readonly _relayUsage = new Map<GroupId, RelayUsageSlot>()
+  private readonly _usageSalt = randomBytes(32)
   private _syncTail: Promise<void> = Promise.resolve()
   private _syncTimer: ReturnType<typeof setTimeout> | undefined
   private _syncTrigger: SyncTrigger = 'volatile'
@@ -656,6 +679,7 @@ export class ThirdPartyController {
       if (this._disposed || signal.aborted) return
       if (typedKey !== undefined) {
         await this._ctx.credentials.set(family.keyRef, typedKey)
+        this._relayUsage.delete(family.id)
       }
 
       update({ phase: 'models', total: listed.ids.length, done: 0 })
@@ -1086,6 +1110,7 @@ export class ThirdPartyController {
 
   private teardownLocalState(): void {
     this._disposed = true
+    this._relayUsage.clear()
     if (this._syncTimer !== undefined) clearTimeout(this._syncTimer)
     this._syncTimer = undefined
     this._volatileDeferredGroups.clear()
@@ -1129,40 +1154,17 @@ export class ThirdPartyController {
   invalidateUsageCache(gateway?: GatewayId): void {
     if (!gateway) {
       this._usageCache.clear()
+      this._relayUsage.clear()
       this._plans?.invalidate()
       return
     }
     this._usageCache.delete(gateway)
+    for (const group of this._relayUsage.keys()) {
+      if (GROUP_META[group].gateway === gateway) this._relayUsage.delete(group)
+    }
     if (gateway === 'qwen' || gateway === 'zai' || gateway === 'minimax') {
       this._plans?.invalidate(gateway)
     }
-  }
-
-  private async resolveGroupForUsage(req?: ReadUsageRequest): Promise<{ family: FamilyDefinition; key: string } | { family: FamilyDefinition; key: undefined }> {
-    if (req?.group) {
-      const family = FAMILIES[req.group]
-      const key = await this.storedKey(family)
-      if (key) return { family, key }
-      // Fall back to sibling group sharing the same relay wallet if requested via gateway or sibling has key
-      if (req.gateway) {
-        const siblingId = GROUP_IDS.find((id) => id !== req.group && GROUP_META[id].gateway === req.gateway)
-        if (siblingId) {
-          const sibling = FAMILIES[siblingId]
-          const siblingKey = await this.storedKey(sibling)
-          if (siblingKey) return { family: sibling, key: siblingKey }
-        }
-      }
-      return { family, key: undefined }
-    }
-
-    const gateway: GatewayId = req?.gateway ?? 'starapi'
-    const candidates = GROUP_IDS.filter((id) => GROUP_META[id].gateway === gateway)
-    for (const id of candidates) {
-      const family = FAMILIES[id]
-      const key = await this.storedKey(family)
-      if (key) return { family, key }
-    }
-    return { family: FAMILIES[candidates[0]!], key: undefined }
   }
 
   private async readGrokUsage(force: boolean): Promise<UsageSnapshot> {
@@ -1252,86 +1254,102 @@ export class ThirdPartyController {
     if (planGroup) {
       return this.readPlanUsage(planGroup, req?.force === true)
     }
-    const resolved = await this.resolveGroupForUsage(req)
-    const { family, key } = resolved
-    const gateway = family.gateway
-    if (!key) {
-      return {
-        status: 'error',
-        gateway,
-        group: family.id,
-        updatedAt: new Date().toISOString(),
-        balance: null,
-        unit: null,
-        todayRequests: null,
-        todayTokens: null,
-        error: { code: 'NO_KEY', detail: 'no key is stored' },
-      }
-    }
-
     const force = req?.force === true
-    let entry = this._usageCache.get(gateway)
-    if (!entry) {
-      entry = {}
-      this._usageCache.set(gateway, entry)
+    // Only a gateway-only request may choose the first configured group. Never fall
+    // through to a sibling after an explicit group selection or an upstream refusal.
+    if (req?.group) return this.readRelayUsage(FAMILIES[req.group], force)
+    const gateway = req?.gateway ?? 'starapi'
+    const candidates = GROUP_IDS.filter((id) => GROUP_META[id].gateway === gateway)
+    for (const id of candidates) {
+      const result = await this.readRelayUsage(FAMILIES[id], force)
+      if (result.error?.code !== 'NO_KEY') return result
     }
+    return relayFailure(FAMILIES[candidates[0]!], 'NO_KEY', 'no key is stored')
+  }
 
-    while (entry.inflight) {
-      const existing = entry.inflight
-      if (!force || entry.inflightForced) {
-        return existing
-      }
-      await existing.catch(() => undefined)
+  /** Treat both dependency failures as unscoped: exception text can contain credentials or a private URL. */
+  private async relayTarget(family: FamilyDefinition): Promise<{ key: string; root: string } | UsageSnapshot> {
+    let key: string | undefined
+    try {
+      key = await this.storedKey(family)
+    } catch {
+      return relayFailure(family, 'USAGE_RPC', 'credential lookup failed')
     }
+    if (!key) return relayFailure(family, 'NO_KEY', 'no key is stored')
+    try {
+      return { key, root: this.resolveRoot(family) }
+    } catch {
+      return relayFailure(family, 'BAD_BASE_URL', 'invalid relay root')
+    }
+  }
 
-    const now = Date.now()
-    if (!force && entry.snapshot?.status === 'ok' && entry.fetchedAt !== undefined && now - entry.fetchedAt < USAGE_CACHE_MS) {
-      return { ...entry.snapshot, group: req?.group ?? entry.snapshot.group }
+  private async readRelayUsage(family: FamilyDefinition, force: boolean): Promise<UsageSnapshot> {
+    const group = family.id
+    const changed = () => relayFailure(family, 'USAGE_SCOPE_CHANGED', 'usage scope changed during refresh')
+    if (this._disposed) return changed()
+    let slot = this._relayUsage.get(group)
+    if (!slot) {
+      slot = { issued: 0, resolved: 0 }
+      this._relayUsage.set(group, slot)
+    }
+    // Resolve on every operation, including cache hits: credentials can rotate outside
+    // this plugin. Neither a raw key nor a mirror URL is retained in the cache.
+    const sequence = ++slot.issued
+    const target = await this.relayTarget(family)
+    if (this._relayUsage.get(group) !== slot) return changed()
+    if ('status' in target) {
+      if (sequence < slot.resolved) return changed()
+      slot.resolved = sequence
+      slot.entry = undefined
+      return target
+    }
+    const { key, root } = target
+    const identity = createHmac('sha256', this._usageSalt).update(root).update('\0').update(key).digest('hex')
+    // An older credential lookup may complete after the new account has already loaded.
+    if (sequence < slot.resolved && identity !== slot.entry?.identity) return changed()
+    slot.resolved = Math.max(slot.resolved, sequence)
+    if (slot.entry?.identity !== identity) slot.entry = { identity, scopeId: randomUUID() }
+    const entry = slot.entry
+    // Forced refresh bypasses a saved value, not an already executing live fetch.
+    if (entry.inflight) return entry.inflight
+    if (!force && entry.snapshot && entry.fetchedAt !== undefined && Date.now() - entry.fetchedAt < USAGE_CACHE_MS) {
+      return entry.snapshot
     }
 
     const run = (async (): Promise<UsageSnapshot> => {
+      let snap: UsageSnapshot
       try {
-        const root = this.resolveRoot(family)
         const raw = await fetchRelayUsage(root, key, this._fetchImpl)
-        const snap: UsageSnapshot = {
-          status: 'ok',
-          gateway,
-          group: req?.group ?? family.id,
-          updatedAt: new Date().toISOString(),
-          balance: raw.balance,
-          unit: raw.unit,
-          todayRequests: raw.todayRequests,
-          todayTokens: raw.todayTokens,
+        snap = {
+          status: 'ok', gateway: family.gateway, group, scopeId: entry.scopeId,
+          updatedAt: new Date().toISOString(), ...raw,
         }
-        entry.snapshot = snap
-        entry.fetchedAt = Date.now()
-        return snap
       } catch (error) {
         const code = error instanceof StarapiError ? error.code : 'UPSTREAM'
-        const detail = error instanceof StarapiError ? redact(error.detail, [key]) : redact(error, [key])
-        return {
-          status: 'error',
-          gateway,
-          group: req?.group ?? family.id,
-          updatedAt: new Date().toISOString(),
-          balance: null,
-          unit: null,
-          todayRequests: null,
-          todayTokens: null,
-          error: { code, detail },
-        }
+        const detail = error instanceof StarapiError ? redact(error.detail, [key]) : 'usage request failed'
+        snap = relayFailure(family, code, detail, entry.scopeId)
       }
+      // Do not deliver the previous account's late result, even to the original caller.
+      if (this._relayUsage.get(group)?.entry !== entry) return changed()
+      const current = await this.relayTarget(family)
+      if (this._relayUsage.get(group)?.entry !== entry) return changed()
+      if ('status' in current || current.key !== key || current.root !== root) {
+        this._relayUsage.delete(group)
+        // Never signal NO_KEY after an HTTP request: gateway-only callers must not retry a sibling.
+        return 'status' in current && current.error?.code !== 'NO_KEY' ? current : changed()
+      }
+      // Don't restore a previous balance on failure. Cool down automatic retries for
+      // one TTL after an explicit denial; a manual retry always bypasses this.
+      entry.snapshot = snap.status === 'ok' || snap.error?.code === 'USAGE_FORBIDDEN' ? snap : undefined
+      entry.fetchedAt = Date.now()
+      return snap
     })()
 
     entry.inflight = run
-    entry.inflightForced = force
     try {
       return await run
     } finally {
-      if (entry.inflight === run) {
-        entry.inflight = undefined
-        entry.inflightForced = false
-      }
+      entry.inflight = undefined
     }
   }
 

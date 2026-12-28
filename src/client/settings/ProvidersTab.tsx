@@ -60,43 +60,46 @@ function GatewayUsageBar({
   active: boolean
   t: TranslateFn
 }) {
-  const [snap, setSnap] = React.useState<UsageSnapshot | null>(() => api.getCachedGatewayUsage(gateway))
+  const [snap, setSnap] = React.useState<UsageSnapshot | null>(() => api.getCachedGatewayUsage(gateway, group))
   const [refreshing, setRefreshing] = React.useState(false)
-  const aliveRef = React.useRef(true)
-
-  React.useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const generation = React.useRef(0)
 
   const load = React.useCallback(
     async (force: boolean) => {
-      if (force) setRefreshing(true)
+      const seq = ++generation.current
+      setRefreshing(force)
       try {
         const next = await api.readGatewayUsage(gateway, { group, force })
-        if (aliveRef.current) setSnap(next)
+        if (seq === generation.current) setSnap(next)
       } catch {
-        /* ignore background usage blip */
+        if (seq === generation.current) setSnap({
+          gateway, group, status: 'error', updatedAt: new Date().toISOString(), balance: null,
+          unit: null, todayRequests: null, todayTokens: null, error: { code: 'USAGE_RPC', detail: '' },
+        })
       } finally {
-        if (aliveRef.current && force) setRefreshing(false)
+        if (seq === generation.current && force) setRefreshing(false)
       }
     },
     [api, gateway, group],
   )
 
   React.useEffect(() => {
-    const cached = api.getCachedGatewayUsage(gateway)
+    const cached = api.getCachedGatewayUsage(gateway, group)
     setSnap(cached)
+    setRefreshing(false)
     const unsub = api.subscribeGatewayUsage(gateway, (next) => {
-      if (aliveRef.current) setSnap(next)
-    })
-    if (enabled && active && !cached) {
+      setSnap(next)
+      if (!next) {
+        generation.current++
+        if (enabled && active) void load(false)
+      }
+    }, group)
+    if (enabled && active) {
+      // Host checks the current credential and the 60s TTL, even when a previous view left a snapshot.
       void load(false)
     }
-    return unsub
-  }, [api, gateway, enabled, active, load])
+    return () => { generation.current++; unsub() }
+  }, [api, gateway, group, enabled, active, load])
 
   if (!enabled) return null
 
@@ -115,17 +118,18 @@ function GatewayUsageBar({
         borderTop: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.16))',
       }}
     >
-      <span style={MUTED_STYLE}>
-        {balanceText
-          ? t('usage.inlineSummary', {
-              balance: balanceText,
-              requests: snap?.todayRequests ?? 0,
-            })
-          : snap?.status === 'error'
-            ? `${relayLabel}: ${t('usage.failed')}`
-            : t('usage.loading')}
-        {hasBalance ? ` · ${t('usage.sharedWallet', { relay: relayLabel })}` : ''}
-      </span>
+      {snap?.error ? (
+        <Notice kind="error">
+          {balanceText ? <div>{balanceText} · {t('usage.staleAt', { time: formatShortTime(snap.updatedAt) })}</div> : null}
+          {formatErrorText(t, snap.error, relayLabel)}
+        </Notice>
+      ) : (
+        <span style={MUTED_STYLE}>
+          {balanceText
+            ? t('usage.inlineSummary', { balance: balanceText, requests: snap?.todayRequests ?? '—' })
+            : snap?.status === 'error' ? `${relayLabel}: ${t('usage.failed')}` : t('usage.loading')}
+        </span>
+      )}
       <Button size="sm" disabled={refreshing} onClick={() => { void load(true) }}>
         {refreshing ? t('usage.refreshing') : t('usage.refresh')}
       </Button>

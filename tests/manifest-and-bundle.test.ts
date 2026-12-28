@@ -6,7 +6,7 @@ import vm from 'node:vm'
 import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it } from 'vitest'
-import clientPlugin from '../src/client/index.js'
+import clientPlugin, { bindPillPreferences, watchRelayChanges } from '../src/client/index.js'
 import {
   createClientRemoteFacade,
   createStarapiClientApi,
@@ -37,7 +37,10 @@ describe('v2.0.0 manifest & compiled bundle integrity', () => {
   it('preserves @alvinlui-hk/dsh-starapi package identity and exports built dist entries', async () => {
     const manifest = JSON.parse(await readRel('../package.json'))
     expect(manifest.name).toBe('@alvinlui-hk/dsh-starapi')
-    expect(manifest.version).toBe('2.5.3')
+    const lock = JSON.parse(await readRel('../package-lock.json'))
+    expect(manifest.version).toMatch(/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/)
+    expect(lock.version).toBe(manifest.version)
+    expect(lock.packages[''].version).toBe(manifest.version)
     expect(manifest.engines.dsh).toBe('>=0.3.0-rc.2 <1.0.0-0')
     expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('>=4.2.0 <5.0.0-0')
     expect(manifest.peerDependencies['@deepseek-ai/dsh-llm']).toBe('>=0.3.0-rc.2 <1.0.0-0')
@@ -87,6 +90,55 @@ describe('v2.0.0 manifest & compiled bundle integrity', () => {
     vm.runInNewContext(clientCode, sandbox, { filename: 'dist/client.js' })
     expect(loadedSpec?.id).toBe('@alvinlui-hk/dsh-starapi')
     expect(typeof loadedSpec?.factory).toBe('function')
+  })
+
+  it('waits for saved preferences before allowing the composer to read balances', async () => {
+    let enabled = false
+    const handlers = new Map<string, (ns?: string) => void>()
+    const api = createStarapiClientApi({ get: () => ({ getAllStates: async () => ({ usagePillEnabled: enabled, usagePollMinutes: 7 }) }) })
+    const off = bindPillPreferences({ $on: (name, handler) => {
+      handlers.set(name, handler)
+      return () => { handlers.delete(name) }
+    } }, api)
+    expect(api.getPillConfig().enabled).toBe(false)
+    await new Promise((done) => setTimeout(done, 0))
+    expect(api.getPillConfig()).toEqual({ enabled: false, pollMinutes: 7 })
+    enabled = true
+    handlers.get('settings/document-updated')!('include:starapi')
+    await new Promise((done) => setTimeout(done, 0))
+    expect(api.getPillConfig()).toEqual({ enabled: true, pollMinutes: 7 })
+    off()
+    expect(handlers.size).toBe(0)
+  })
+
+  it('does not re-enable a disabled composer after a delayed bootstrap response', async () => {
+    let complete!: (value: unknown) => void
+    const initial = new Promise((resolve) => { complete = resolve })
+    const api = createStarapiClientApi({ get: () => ({ getAllStates: () => initial }) })
+    const read = api.getAllStates()
+    api.setPillConfig({ enabled: false, pollMinutes: 0 })
+    complete({ usagePillEnabled: true, usagePollMinutes: 5 })
+    await read
+    expect(api.getPillConfig()).toEqual({ enabled: false, pollMinutes: 0 })
+  })
+
+  it('invalidates relay views for relevant profile and credential events only and disposes listeners', () => {
+    const handlers = new Map<string, (ns?: string) => void>()
+    let calls = 0
+    const off = watchRelayChanges({ $on: (name, handler) => {
+      handlers.set(name, handler)
+      return () => { handlers.delete(name) }
+    } }, () => { calls++ })
+    handlers.get('settings/document-updated')!('include:other')
+    handlers.get('credentials/reference-updated')!('OTHER_API_KEY')
+    expect(calls).toBe(0)
+    handlers.get('settings:updated')!('starapi')
+    handlers.get('settings/document-updated')!('include:starapi')
+    handlers.get('credentials/reference-updated')!('STARAPI_CODEX_API_KEY')
+    handlers.get('credentials/reference-updated')!('RC_CLAUDE_API_KEY')
+    expect(calls).toBe(4)
+    off()
+    expect(handlers.size).toBe(0)
   })
 
   it('resolves colon (DSH 0.4+) and dot (DSH 0.3.x) remote services without un-injected property reads', async () => {

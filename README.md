@@ -8,7 +8,7 @@
 >
 > - **獨立設定頁（`設定 → 3rdPartyProvider`）**：採用 [`dsh-provider-ui`](https://github.com/AlaIchhe/dsh-provider-ui) 統一介面規範，分設 **供應商與 Key**、**Antigravity**、**模型**、**連接與高級** 四個分頁，自動跟隨 DSH 淺色／深色／第三方主題。
 > - **模型搜尋與顯示／隱藏開關（`hiddenModels`）**：喺「模型」分頁即時搜尋、按供應商分組、逐個開關模型或一鍵全選／全不選，唔使手動刪改設定；內置快速 `pong` 實測調用卡。
-> - **對話輸入框旁「餘額藥丸」**：揀中 `starapi-*` 或 `rc-*` 模型時，輸入框旁自動顯示中轉站餘額，點擊彈出 Popover 睇今日請求數、今日 Token 同共用錢包提示（同中轉站兩組共用緩存零重複請求，亦可喺進階頁關閉）。
+> - **對話輸入框旁「餘額藥丸」**：揀中 `starapi-*` 或 `rc-*` 模型時，點擊藥丸可以睇今日請求數、Token、刷新狀態同診斷。自 2.5.4 起按分組隔離餘額，亦可喺進階頁關閉。
 > - **可視化熱更新進階設定 + 強類型 Typert RPC**：直接喺介面改鏡像域名（`roots`）、藥丸刷新間隔與探測逾時，儲存即生效，唔使手改 `cordis.patch.yml` 或重啟 DSH；前後端統一走 `remote.starapi` 強類型 RPC。
 > - **無痛升級**：package 名 `@alvinlui-hk/dsh-starapi`、插件 ID `starapi`、四個供應商 ID（`starapi-claude`、`starapi-codex`、`rc-claude`、`rc-codex`）同本機憑證庫 Key 名全部保留，舊版升級後現有對話同已存 Key 唔使重貼。
 >
@@ -55,7 +55,7 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 - 渠道更新後已下架嘅模型（404）會自動略過，暫時 503（上游帳號耗盡）嘅模型會保留並標「未驗證」；
 - 手動設定冇寫 `reasoningEfforts` 會被當成非思考模型。
 
-**RC Codex 組（api.site）**：用 OpenAI Responses，同 RC Claude 共用一個錢包，實測發現：
+**RC Codex 組（api.site）**：用 OpenAI Responses，實測發現：
 
 - **任何級別名都回 200**：連唔存在嘅級別都照收並當 `high` 跑；部分模型收到 `max` 會降做 `xhigh`。插件會核對回傳嘅 `reasoning.effort` 係咪等於請求嗰個；
 - **`none` 有真有假，而且會變**：`gpt-5.6-sol` 送 `none` 會回 `none`、思考 0 token，係真關；`gpt-6.1-sol`、`gpt-6-astra` 送 `none` 會回 `low`，`gpt-6-sol`、`gpt-6.2-sol`、`gpt-6.2-astra`（2026-12-08 實測）會回 `medium`，全部都係假關。插件**只會喺連接時實測見到 `none` 原樣回傳**先提供「關」，唔會靠內置表估；舊設定如果喺假關模型留低咗「關」，卡片會提示 `off-fake` 並提供一鍵修復；
@@ -77,6 +77,8 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 | 模型清單 | 略過調用唔到嘅 | 略過調用唔到嘅 + 圖像模型 | 略過 404 嘅 | 略過 404 嘅 + 工具模型 |
 
 ## 安裝
+
+以下 npm 同 GitHub 安裝例子指向已發佈嘅 2.5.3。試用本地開發版請用對應版本嘅 `.tgz` 或由源碼構建，唔好同時安裝兩份。
 
 需要 DeepSeek Harness **`0.3.0-rc.2` 或以上（已原生兼容 `0.3.x` 及 `0.4.0-rc.1` / `0.4.x`）**（2.5.0 起改用 React 19 客戶端運行時，唔再支援 DSH 0.2.x），同有 Web 介面嘅 profile（Desktop 或 `dsh web`）。插件係 DSH bundle，請用 DSH 插件管理器安裝；單獨喺其他資料夾執行 `npm install` 唔會將插件加入 DSH profile。
 
@@ -207,7 +209,8 @@ Qwen Token Plan、Z.ai、MiniMax 三個內置供應商嘅新模型（`qwen4-max`
 ## 要知道嘅限制
 
 - **偵測會用少量額度。** 每個模型大約 2 至 6 個極短請求。
-- **每個中轉服務嘅兩條 Key 共用一個錢包**：StarAPI Claude 同 Codex 共用一個錢包，RC Claude 同 Codex 共用另一個錢包；StarAPI 同 RC 嘅錢包係分開嘅。
+- **餘額以目前分組為準**：即使兩組可能共用錢包，亦唔會借用另一組嘅 Key 或餘額。相同分組、鏡像同憑證先重用快取。「舊值」代表刷新失敗，請撳開睇上次成功時間；冇可靠舊值時唔會當成餘額為零。
+- **查詢被拒（HTTP 403）**：對話同 `/v1/usage` 係兩個接口。先核對目前分組同鏡像，撳「刷新餘額」；若持續被拒，可向中轉站提供分組、HTTP 狀態、回應類型（例如 HTML 或 JSON）同顯示嘅錯誤代碼。唔好傳送 API Key、完整回應或餘額。插件唔會藉轉組重試繞過拒絕。
 - **Key 要對應分組。** 用錯分組嘅 Key 會被拒絕，因為對方列表冇呢組嘅模型。
 - **中轉服務臨時 503 時仍可寫入預設設定**，未實測模型會標明「未驗證」同原因，服務恢復後㩒「重新偵測模型」即可。單一次 5xx 或者斷線會重試一次，唔會因為一次抖動就標「未驗證」。
 - **中轉服務本身嘅故障插件解決唔到。** `503 All compatible upstream candidates were exhausted` / `All available accounts exhausted` 係上游冇可用帳號，同設定無關；「快速測試調用」會原文顯示呢類錯誤。

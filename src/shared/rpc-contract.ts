@@ -476,6 +476,8 @@ export interface AllStatesResult {
 
 export interface UsageSnapshot {
   status: 'ok' | 'error'
+  /** Ephemeral Host cache identity, never a key, key hash or URL. Absent on older Hosts. */
+  scopeId?: string
   gateway: GatewayId
   group: GroupId
   updatedAt: string
@@ -763,6 +765,9 @@ export function parseUsageSnapshot(value: unknown): UsageSnapshot {
   if (!isRecord(value)) throw new TypeError('Invalid UsageSnapshot')
   if (value.status !== 'ok' && value.status !== 'error') throw new TypeError('Invalid UsageSnapshot.status')
   if (!isGatewayId(value.gateway) || !isGroupId(value.group)) throw new TypeError('Invalid UsageSnapshot gateway/group')
+  if (value.scopeId !== undefined && (typeof value.scopeId !== 'string' || !value.scopeId)) {
+    throw new TypeError('Invalid UsageSnapshot.scopeId')
+  }
   return value as unknown as UsageSnapshot
 }
 

@@ -18,11 +18,11 @@ import {
   registerProviderSettings,
 } from 'dsh-provider-ui'
 import type { Disposer, DshClientContext, DshSettingsSectionProps, DshSlotRegistry } from 'dsh-provider-ui'
-import { PACKAGE_NAME } from '../shared/rpc-contract.js'
+import { PACKAGE_NAME, SETTINGS_ENTRY_ID } from '../shared/rpc-contract.js'
 import { registerClientLocales } from './i18n.js'
 import type { ClientLocaleServiceLike } from './i18n.js'
 import { createClientRemoteFacade, createStarapiClientApi, mountStarapiRemote } from './remote.js'
-import type { ClientContextLike } from './remote.js'
+import type { ClientContextLike, StarapiClientApi } from './remote.js'
 import { ThirdPartySettingsCard } from './settings/SettingsCard.js'
 import { ThirdPartyUsagePill } from './usage-pill.js'
 import type { ModelDirectoryStoreLike } from './usage-pill.js'
@@ -40,6 +40,49 @@ interface ClientCordisContext extends ClientContextLike {
 
 const CLIENT_MOUNT_RETRY_MS = 100
 const CLIENT_MOUNT_RETRY_LIMIT = 50
+
+/** Keep already-open composers coherent when a different settings window changes the relay. */
+export function watchRelayChanges(remote: ClientContextLike['remote'], invalidate: (settings: boolean) => void): () => void {
+  const onSettings = (ns?: string) => {
+    if (!ns || ns === SETTINGS_ENTRY_ID || ns.endsWith(`:${SETTINGS_ENTRY_ID}`)) invalidate(true)
+  }
+  const off: Array<() => void> = []
+  const subscribe = (event: string, handler: (id?: string) => void) => {
+    try {
+      const dispose = remote?.$on?.(event, handler)
+      if (dispose) off.push(dispose)
+    } catch { /* An older Host may reject an event outside its allowlist. */ }
+  }
+  subscribe('settings/document-updated', onSettings)
+  subscribe('settings:updated', onSettings)
+  subscribe('credentials/reference-updated', (ref) => {
+    if (ref && /^(STARAPI|RC)_(CLAUDE|CODEX)_API_KEY$/.test(ref)) invalidate(false)
+  })
+  return () => { for (const dispose of off) dispose() }
+}
+
+/** Never query an external relay from the composer before learning the saved opt-in. */
+export function bindPillPreferences(remote: ClientContextLike['remote'], api: StarapiClientApi): () => void {
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let generation = 0
+  const hydrate = () => {
+    clearTimeout(retry)
+    const seq = ++generation
+    api.setPillConfig({ enabled: false, pollMinutes: 0 })
+    // getAllStates only reads Host state; opening the settings tab is not required.
+    void api.getAllStates().catch(() => {
+      if (seq === generation) retry = setTimeout(() => {
+        void api.getAllStates().catch(() => { /* Stay off until a new settings event. */ })
+      }, 2000)
+    })
+  }
+  hydrate()
+  const off = watchRelayChanges(remote, (settings) => {
+    if (settings) hydrate()
+    api.invalidateRelayUsage?.()
+  })
+  return () => { generation++; clearTimeout(retry); off() }
+}
 
 function isAlreadyRegisteredError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
@@ -99,6 +142,7 @@ const clientPlugin = {
 
     const api = createStarapiClientApi(ctx)
     const clientRemote = createClientRemoteFacade(ctx)
+    ctx.effect(() => bindPillPreferences(clientRemote, api), 'starapi: relay preferences')
 
     ctx.effect(
       () =>

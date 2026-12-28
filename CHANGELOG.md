@@ -2,6 +2,12 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.5.4 — 2026-12-28 (local build)
+
+- **Relay usage:** distinguish access denial, unavailable endpoints, rate limits, server, transport, timeout, RPC and format failures. Only report the HTTP status, payload category and recognized diagnostic codes, not upstream body text. Preserve numeric zero. A 403 still requires the relay to authorize `/v1/usage`; this is not a claim that upstream access has been restored.
+- **Isolation:** separate StarAPI and RC reads by group, effective root and credential identity. Explicit groups never borrow sibling keys. Coalesce same-scope reads and discard superseded results after credential or configuration changes.
+- **Client:** show stale balances only for a matching host scope, label the last successful update in the composer and settings, and clear scoped readers on relevant profile events. No settings migration is needed.
+
 ## 2.5.3 — 2026-12-28
 
 DSH `0.4.0-rc.1` / Cordis `4.3` compatibility release with seamless backward & forward support across DSH `0.3.x` (`>=0.3.0-rc.2`) and `0.4.x+` (`<1.0.0-0`).

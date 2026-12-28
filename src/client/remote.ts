@@ -1,9 +1,8 @@
 /**
- * Web Client `remote.starapi` RPC mount, gateway-shared usage SWR cache, and state pub/sub.
+ * Web Client `remote.starapi` RPC mount, scoped usage SWR cache, and state pub/sub.
  * Never lists `remote.starapi` in `inject`; queries it dynamically after `$mount`.
  */
 import {
-  GATEWAY_IDS,
   GROUP_META,
   PACKAGE_NAME,
   REMOTE_SERVICE_NAME,
@@ -160,8 +159,10 @@ export interface StarapiClientApi {
   cancelGrokSignIn(): Promise<GroupStateView>
 
   readGatewayUsage(gateway: GatewayId, options?: { group?: GroupId; force?: boolean }): Promise<UsageSnapshot>
-  getCachedGatewayUsage(gateway: GatewayId): UsageSnapshot | null
-  subscribeGatewayUsage(gateway: GatewayId, listener: (snapshot: UsageSnapshot | null) => void): () => void
+  getCachedGatewayUsage(gateway: GatewayId, group?: GroupId): UsageSnapshot | null
+  subscribeGatewayUsage(gateway: GatewayId, listener: (snapshot: UsageSnapshot | null) => void, group?: GroupId): () => void
+  /** Clear mounted relay readers on an external credentials / settings change. */
+  invalidateRelayUsage?(): void
 
   getPillConfig(): PillConfigSnapshot
   setPillConfig(next: PillConfigSnapshot): void
@@ -286,9 +287,22 @@ export async function mountStarapiRemote(ctx: ClientContextLike): Promise<() => 
   return typeof unmount === 'function' ? unmount : () => undefined
 }
 
-/** SWR merge: retain previous valid balance or subscription quota if a background refresh hits a transient blip. */
+function isRelay(gateway: GatewayId): boolean {
+  return gateway === 'starapi' || gateway === 'rc'
+}
+
+/** A gateway-only read never populates any named relay group. Subscriptions keep their gateway cache. */
+function usageKey(gateway: GatewayId, group?: GroupId): string {
+  return isRelay(gateway) && group ? `${gateway}:${group}` : gateway
+}
+
+/** Only a host-confirmed match can carry a relay balance across failures. */
 export function mergeUsageSnapshot(prev: UsageSnapshot | null, next: UsageSnapshot): UsageSnapshot {
   if (next.status === 'ok') return next
+  if (isRelay(next.gateway) && (
+    !next.scopeId || prev?.scopeId !== next.scopeId || prev.group !== next.group
+    || !next.error || ['NO_KEY', 'KEY_INVALID', 'USAGE_SCOPE_CHANGED'].includes(next.error.code)
+  )) return next
   if (
     prev
     && prev.status === 'ok'
@@ -304,13 +318,13 @@ export function mergeUsageSnapshot(prev: UsageSnapshot | null, next: UsageSnapsh
 }
 
 export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi {
-  const usageCache = new Map<GatewayId, UsageSnapshot>()
-  const usageListeners = new Map<GatewayId, Set<(snapshot: UsageSnapshot | null) => void>>()
-  const usageEpochs = new Map<GatewayId, number>()
-  const inflightUsage = new Map<string, Promise<UsageSnapshot>>()
+  const usageCache = new Map<string, UsageSnapshot>()
+  const usageListeners = new Map<string, Set<(snapshot: UsageSnapshot | null) => void>>()
+  const inflightUsage = new Map<string, { force: boolean; task: Promise<UsageSnapshot> }>()
   const stateListeners = new Set<() => void>()
   const pillConfigListeners = new Set<(cfg: PillConfigSnapshot) => void>()
   let pillConfig: PillConfigSnapshot = { enabled: true, pollMinutes: 5 }
+  let pillConfigRevision = 0
 
   // Antigravity ACP per-account & active-account quota SWR cache (with generation/epoch guards)
   let agyCurrentQuotaCache: QuotaSnapshot | null = null
@@ -359,12 +373,10 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
     return res
   }
 
-  const epochFor = (gw: GatewayId): number => usageEpochs.get(gw) ?? 0
-
-  const emitUsage = (gw: GatewayId, snap: UsageSnapshot | null): void => {
-    if (snap) usageCache.set(gw, snap)
-    else usageCache.delete(gw)
-    const set = usageListeners.get(gw)
+  const emitUsage = (key: string, snap: UsageSnapshot | null): void => {
+    if (snap) usageCache.set(key, snap)
+    else usageCache.delete(key)
+    const set = usageListeners.get(key)
     if (set) {
       for (const fn of set) fn(snap)
     }
@@ -391,20 +403,19 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
   }
 
   const invalidateGateway = (target: GatewayId | 'all'): void => {
-    const targets: GatewayId[] = target === 'all' ? [...GATEWAY_IDS] : [target]
-    for (const gw of targets) {
-      usageEpochs.set(gw, epochFor(gw) + 1)
-      for (const key of inflightUsage.keys()) {
-        if (key.startsWith(`${gw}:`)) inflightUsage.delete(key)
-      }
-      emitUsage(gw, null)
+    const keys = new Set([...usageCache.keys(), ...inflightUsage.keys(), ...usageListeners.keys()])
+    for (const key of keys) {
+      if (target !== 'all' && key !== target && !key.startsWith(`${target}:`)) continue
+      inflightUsage.delete(key)
+      emitUsage(key, null)
     }
   }
 
   return {
     async getAllStates() {
+      const revision = ++pillConfigRevision
       const res = await call<AllStatesResult>((face) => face.getAllStates?.())
-      updatePillConfig({
+      if (revision === pillConfigRevision) updatePillConfig({
         enabled: res.usagePillEnabled !== false,
         pollMinutes: res.usagePollMinutes,
       })
@@ -412,10 +423,11 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
     },
 
     async syncVisibility() {
+      const revision = ++pillConfigRevision
       const res = await call<AllStatesResult>((face) =>
         typeof face.syncVisibility === 'function' ? face.syncVisibility() : face.getAllStates?.(),
       )
-      updatePillConfig({
+      if (revision === pillConfigRevision) updatePillConfig({
         enabled: res.usagePillEnabled !== false,
         pollMinutes: res.usagePollMinutes,
       })
@@ -526,47 +538,64 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
 
     readGatewayUsage(gateway, options) {
       const force = options?.force === true
-      const inflightKey = `${gateway}:${force ? '1' : '0'}`
-      const existing = inflightUsage.get(inflightKey)
-      if (existing) return existing
+      const group = options?.group
+      const key = usageKey(gateway, group)
+      const existing = inflightUsage.get(key)
+      if (existing && (!force || existing.force)) return existing.task
 
-      const startEpoch = epochFor(gateway)
-      const task = (async () => {
-        const snap = await call<UsageSnapshot>((face) =>
-          face.readUsage?.({
-            gateway,
-            ...(options?.group ? { group: options.group } : {}),
-            ...(force ? { force: true } : {}),
-          }),
-        )
-        if (epochFor(gateway) === startEpoch) {
-          const merged = mergeUsageSnapshot(usageCache.get(gateway) ?? null, snap)
-          emitUsage(gateway, merged)
-          return merged
-        }
+      const task: Promise<UsageSnapshot> = call<UsageSnapshot>((face) =>
+        face.readUsage?.({ gateway, ...(group ? { group } : {}), ...(force ? { force } : {}) }),
+      ).then((snap) => {
+        if (snap.gateway !== gateway || (group && snap.group !== group)) throw new Error('[USAGE_RPC]')
         return snap
-      })().finally(() => {
-        if (inflightUsage.get(inflightKey) === task) inflightUsage.delete(inflightKey)
+      }).catch((error: unknown): UsageSnapshot => {
+        if (!isRelay(gateway)) throw error
+        if (!group) throw new Error('[USAGE_RPC]')
+        // Transport errors can include raw server data. No scope proof => no last-good balance.
+        return {
+          status: 'error', gateway, group, updatedAt: new Date().toISOString(),
+          balance: null, unit: null, todayRequests: null, todayTokens: null,
+          error: { code: 'USAGE_RPC', detail: '' },
+        }
+      }).then((snap) => {
+        // A forced refresh supersedes an ordinary read. A settings change drops the
+        // request entirely. Neither may publish an old result, even to direct callers.
+        const current = inflightUsage.get(key)
+        if (current?.task !== task) {
+          const replacement = current?.task ?? usageCache.get(key)
+          if (replacement) return replacement
+          throw new Error('[USAGE_SCOPE_CHANGED]')
+        }
+        const merged = mergeUsageSnapshot(usageCache.get(key) ?? null, snap)
+        emitUsage(key, merged)
+        return merged
+      }).finally(() => {
+        if (inflightUsage.get(key)?.task === task) inflightUsage.delete(key)
       })
-
-      inflightUsage.set(inflightKey, task)
+      inflightUsage.set(key, { force, task })
       return task
     },
 
-    getCachedGatewayUsage(gateway) {
-      return usageCache.get(gateway) ?? null
+    invalidateRelayUsage() {
+      invalidateGateway('starapi')
+      invalidateGateway('rc')
     },
 
-    subscribeGatewayUsage(gateway, listener) {
-      let set = usageListeners.get(gateway)
+    getCachedGatewayUsage(gateway, group) {
+      return usageCache.get(usageKey(gateway, group)) ?? null
+    },
+
+    subscribeGatewayUsage(gateway, listener, group) {
+      const key = usageKey(gateway, group)
+      let set = usageListeners.get(key)
       if (!set) {
         set = new Set()
-        usageListeners.set(gateway, set)
+        usageListeners.set(key, set)
       }
       set.add(listener)
       return () => {
         set?.delete(listener)
-        if (set && set.size === 0) usageListeners.delete(gateway)
+        if (set && set.size === 0) usageListeners.delete(key)
       }
     },
 
@@ -575,6 +604,8 @@ export function createStarapiClientApi(ctx: ClientContextLike): StarapiClientApi
     },
 
     setPillConfig(next) {
+      // A late bootstrap/settings read must not re-enable a pill the user just disabled.
+      pillConfigRevision++
       updatePillConfig(next)
     },
 
