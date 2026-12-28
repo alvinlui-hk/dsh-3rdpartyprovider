@@ -244,6 +244,8 @@ Qwen Token Plan、Z.ai、MiniMax 三個內置供應商嘅新模型（`qwen4-max`
 
 ## 開發與發佈
 
+現階段維持 **TypeScript + React**，優先改善餘額查詢可靠性，再按實測優化長會話。詳見[版本發展方向與技術決策](docs/roadmap.md)；已發佈功能以 [Changelog](CHANGELOG.md) 為準。
+
 ```bash
 npm ci
 npm run typecheck   # Host + Client 雙 tsconfig 嚴格類型檢查
