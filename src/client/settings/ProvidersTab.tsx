@@ -19,6 +19,7 @@ import {
 import type { Tone } from 'dsh-provider-ui'
 import {
   CATALOG_GROUP_IDS,
+  decodeCodedError,
   GROUP_META,
   isCatalogModelSupported,
   PLAN_SUPPORTED_MODELS,
@@ -34,7 +35,7 @@ import type {
   RelayGroupId,
   UsageSnapshot,
 } from '../../shared/rpc-contract.js'
-import { createStaticTranslator, formatBalance, formatErrorText, formatShortTime } from '../i18n.js'
+import { createStaticTranslator, formatBalance, formatErrorText, formatGrokProductUsage, formatShortTime, grokQuotaRemaining } from '../i18n.js'
 import type { TranslateFn } from '../i18n.js'
 import type { StarapiClientApi } from '../remote.js'
 
@@ -432,78 +433,71 @@ function GroupProviderCard({
   )
 }
 
-function GrokSubscriptionBar({
-  api,
-  enabled,
-  active,
-  t,
-}: {
-  api: StarapiClientApi
-  enabled: boolean
-  active: boolean
-  t: TranslateFn
-}) {
-  const [snap, setSnap] = React.useState<UsageSnapshot | null>(() => api.getCachedGatewayUsage('xai'))
+function useGrokSubscription(api: StarapiClientApi, enabled: boolean, active: boolean) {
+  const [snap, setSnap] = React.useState<UsageSnapshot | null>(null)
   const [refreshing, setRefreshing] = React.useState(false)
-  const aliveRef = React.useRef(true)
-
-  React.useEffect(() => {
-    aliveRef.current = true
-    return () => {
-      aliveRef.current = false
-    }
-  }, [])
+  const generation = React.useRef(0)
 
   const load = React.useCallback(
     async (force: boolean) => {
-      if (force) setRefreshing(true)
+      const seq = ++generation.current
+      setRefreshing(force)
       try {
         const next = await api.readGatewayUsage('xai', { group: 'grok-xai', force })
-        if (aliveRef.current) setSnap(next)
+        if (seq === generation.current) setSnap(next)
       } catch {
         /* ignore background usage blip */
       } finally {
-        if (aliveRef.current && force) setRefreshing(false)
+        if (seq === generation.current && force) setRefreshing(false)
       }
     },
     [api],
   )
 
   React.useEffect(() => {
-    const cached = api.getCachedGatewayUsage('xai')
-    setSnap(cached)
+    setRefreshing(false)
+    const cached = enabled ? api.getCachedGatewayUsage('xai') : null
+    // Do not replay a previous grant's expiry after a successful login.
+    setSnap(cached?.error?.code === 'GROK_SIGN_IN_REQUIRED' ? null : cached)
+    if (!enabled) return
     const unsub = api.subscribeGatewayUsage('xai', (next) => {
-      if (aliveRef.current) setSnap(next)
+      setSnap(next)
     })
-    if (enabled && active && !cached) {
-      void load(false)
+    // A client cache can outlive the grant. Recheck when returning to the tab or completing OAuth.
+    if (active) void load(false)
+    return () => {
+      generation.current++
+      unsub()
     }
-    return unsub
   }, [api, enabled, active, load])
 
-  if (!enabled) return null
+  return { snap: enabled ? snap : null, refreshing, load }
+}
 
-  const rawSub = snap?.gateway === 'xai' ? (snap.subscription ?? null) : null
-  const sub = rawSub && typeof rawSub.percent === 'number' && Number.isFinite(rawSub.percent) ? rawSub : null
-  const subProducts = sub && Array.isArray(sub.products) ? sub.products : []
+function GrokSubscriptionBar({
+  snap,
+  refreshing,
+  onRefresh,
+  t,
+}: {
+  snap: UsageSnapshot | null
+  refreshing: boolean
+  onRefresh: () => void
+  t: TranslateFn
+}) {
+  const sub = snap?.gateway === 'xai' ? (snap.subscription ?? null) : null
+  const products = formatGrokProductUsage(sub?.products)
   const periodLabel =
     sub?.period === 'weekly'
       ? t('grok.usage.weekly')
       : sub?.period === 'monthly'
         ? t('grok.usage.monthly')
         : t('grok.usage.quota')
-  const remaining = sub ? Math.min(100, Math.max(0, Math.round(100 - sub.percent))) : undefined
-  const tone = sub ? resolveQuotaTone(remaining) : 'idle'
+  const remaining = grokQuotaRemaining(sub?.percent)
 
   const metaItems: string[] = []
   if (sub?.resetAt) metaItems.push(t('grok.usage.resetInline', { time: formatShortTime(sub.resetAt) }))
-  if (subProducts.length > 0) {
-    metaItems.push(
-      subProducts
-        .map((p) => `${p.product} ${Math.min(100, Math.max(0, Math.round(100 - p.percent)))}%`)
-        .join(' · '),
-    )
-  }
+  if (products) metaItems.push(`${t('grok.usage.products')}: ${products}`)
   if (sub?.prepaidBalance !== undefined) {
     metaItems.push(t('grok.usage.prepaidInline', { balance: formatBalance(sub.prepaidBalance, 'USD') }))
   }
@@ -523,7 +517,7 @@ function GrokSubscriptionBar({
           {sub?.plan ? <Tag tone="brand">{sub.plan}</Tag> : null}
           <span style={MUTED_STYLE}>
             {sub
-              ? `${periodLabel} · ${remaining}%`
+              ? remaining === undefined ? t('grok.usage.quotaUnavailable') : `${periodLabel} · ${remaining}%`
               : snap?.status === 'error'
                 ? snap.error
                   ? formatErrorText(t, { code: snap.error.code, detail: snap.error.detail }, 'xAI')
@@ -531,14 +525,16 @@ function GrokSubscriptionBar({
                 : t('usage.loading')}
           </span>
         </Row>
-        <Button size="sm" disabled={refreshing} onClick={() => { void load(true) }}>
+        <Button size="sm" disabled={refreshing} onClick={onRefresh}>
           {refreshing ? t('usage.refreshing') : t('usage.refresh')}
         </Button>
       </Row>
 
       {sub ? (
         <>
-          <QuotaProgressBar percent={remaining} tone={tone} label={`${periodLabel} ${remaining}%`} />
+          {remaining !== undefined ? (
+            <QuotaProgressBar percent={remaining} tone={resolveQuotaTone(remaining)} label={`${periodLabel} ${remaining}%`} />
+          ) : null}
           {metaItems.length > 0 ? (
             <span style={{ ...MUTED_STYLE, fontSize: '11px' }}>
               {metaItems.join(' · ')}
@@ -566,7 +562,8 @@ function GrokProviderCard({
   const meta = GROUP_META['grok-xai']
   const [forgetOauth, setForgetOauth] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
-  const [localError, setLocalError] = React.useState<string | null>(null)
+  const [localError, setLocalError] = React.useState<ReturnType<typeof decodeCodedError> | null>(null)
+  const actionLockRef = React.useRef(false)
   const aliveRef = React.useRef(true)
 
   React.useEffect(() => {
@@ -577,17 +574,31 @@ function GrokProviderCard({
   }, [])
 
   const oauth = state?.oauth ?? null
-  const pendingSignIn = oauth?.inFlight === true || oauth?.status === 'pending'
+  const localSignIn = oauth?.status === 'pending'
+  const pendingSignIn = oauth?.inFlight === true || localSignIn
   const running = state?.job.running === true
-  const signedIn = state?.keySet === true
+  const hasGrant = state?.keySet === true
   const configured = state?.configured === true
+  const { snap, refreshing, load } = useGrokSubscription(
+    api, hasGrant && !running && !pendingSignIn && !oauth?.reauthRequired, active,
+  )
+  const jobError = !running && state?.job.phase === 'failed' ? state.job.error : null
+  // Older hosts may report rejection only on model sync or quota reads, while keySet remains true.
+  // Older clients may keep the last-good quota with an attached error even when status is 'ok'.
+  const reauthRequired = (oauth?.reauthRequired ?? (jobError === 'GROK_SIGN_IN_REQUIRED'))
+    || (configured && !hasGrant)
+    || localError?.code === 'GROK_SIGN_IN_REQUIRED' || snap?.error?.code === 'GROK_SIGN_IN_REQUIRED'
+  const signedIn = hasGrant && !reauthRequired
   const needsRepair = configured && state?.needsRepair === true
   const allHidden = configured && state?.allHidden === true
   const notLoaded = configured && !needsRepair && !allHidden && state?.routeReady === false
-  const authAvailable = oauth ? oauth.authAvailable : true
+  const authAvailable = oauth?.authAvailable !== false
 
   const totalModels = state?.models.length ?? 0
   const visibleModels = state?.models.filter((m) => !m.hidden).length ?? 0
+  const catalogReport = state?.report
+  const skippedModels = catalogReport?.skipped ?? []
+  const skippedPreview = skippedModels.slice(0, 5).join(', ')
 
   let badgeLabel = t('badge.checking')
   let badgeTone: Tone = 'idle'
@@ -597,6 +608,9 @@ function GrokProviderCard({
       badgeTone = 'warn'
     } else if (running) {
       badgeLabel = t('badge.working')
+      badgeTone = 'warn'
+    } else if (reauthRequired) {
+      badgeLabel = t('grok.badge.signInRequired')
       badgeTone = 'warn'
     } else if (oauth?.status === 'failed' && !signedIn) {
       badgeLabel = t('grok.badge.failed')
@@ -623,33 +637,39 @@ function GrokProviderCard({
   }
 
   const runAction = async (fn: () => Promise<GroupStateView>) => {
-    if (busy) return
+    if (actionLockRef.current) return
+    actionLockRef.current = true
     setBusy(true)
     setLocalError(null)
     try {
       const next = await fn()
       if (aliveRef.current) onStateUpdated(next)
     } catch (err) {
-      if (aliveRef.current) setLocalError(formatErrorText(t, err, meta.relayLabel))
+      if (aliveRef.current) setLocalError(decodeCodedError(err))
     } finally {
+      actionLockRef.current = false
       if (aliveRef.current) setBusy(false)
     }
   }
 
-  const notices = oauth?.notices ?? []
-  const codeNotice = [...notices].reverse().find((n) => typeof n.code === 'string' && n.code.length > 0)
-  const urlNotice = [...notices].reverse().find((n) => typeof n.url === 'string' && n.url.length > 0)
-  const latestNotice = notices.length > 0 ? notices[notices.length - 1] : null
+  const notices = localSignIn ? oauth.notices : []
+  const codeNotice = notices.findLast((n) => typeof n.code === 'string' && n.code.length > 0)
+  const urlNotice = notices.findLast((n) => typeof n.url === 'string' && n.url.length > 0)
+  const latestNotice = notices.at(-1)
 
   const jobFailedMessage =
-    !running && state?.job.phase === 'failed' && state.job.error
-      ? formatErrorText(t, { code: state.job.error, detail: state.job.detail ?? '' }, meta.relayLabel)
+    jobError === 'NO_MODELS'
+      ? t('grok.catalogEmpty')
+      : jobError && jobError !== 'GROK_SIGN_IN_REQUIRED'
+      ? formatErrorText(t, { code: jobError, detail: state?.job.detail ?? '' }, meta.relayLabel)
       : null
   const oauthFailedMessage =
-    !pendingSignIn && oauth?.status === 'failed' && oauth.error
-      ? formatErrorText(t, oauth.error, meta.relayLabel)
+    oauth?.status === 'failed'
+      ? oauth.error ? formatErrorText(t, oauth.error, meta.relayLabel) : t('grok.signInFailed')
       : null
-  const activeError = localError ?? oauthFailedMessage ?? jobFailedMessage
+  const activeError = localError && localError.code !== 'GROK_SIGN_IN_REQUIRED'
+    ? localError.code === 'NO_MODELS' ? t('grok.catalogEmpty') : formatErrorText(t, localError, meta.relayLabel)
+    : !pendingSignIn ? oauthFailedMessage ?? jobFailedMessage : null
 
   const phaseText = running
     ? state?.job.phase === 'models' && (state.job.total ?? 0) > 0
@@ -660,7 +680,7 @@ function GrokProviderCard({
     : null
 
   return (
-    <Card as="article" active={configured && signedIn && !needsRepair} data-testid="grok-provider-card">
+    <Card as="article" active={configured && signedIn && !needsRepair && !pendingSignIn} data-testid="grok-provider-card">
       <div style={{ display: 'grid', gap: '10px' }}>
         <Row between>
           <Row>
@@ -668,7 +688,7 @@ function GrokProviderCard({
             <strong>{t('group.title.grok-xai')}</strong>
             <Tag tone="brand">{meta.relayLabel}</Tag>
             <Tag tone={badgeTone}>{badgeLabel}</Tag>
-            {signedIn && configured ? <Tag tone="ok">{t('grok.badge.signedIn')}</Tag> : null}
+            {signedIn && configured && !pendingSignIn ? <Tag tone="ok">{t('grok.badge.signedIn')}</Tag> : null}
             {configured && totalModels > 0 ? (
               <Tag>{t('badge.modelsCount', { visible: visibleModels, total: totalModels })}</Tag>
             ) : null}
@@ -682,14 +702,17 @@ function GrokProviderCard({
           {t('group.intro.grok-xai')}
         </p>
 
-        {!authAvailable && !signedIn ? (
+        {!authAvailable && !pendingSignIn ? (
           <Notice kind="warn">{t('grok.authUnavailable')}</Notice>
+        ) : null}
+        {reauthRequired && !pendingSignIn && !running ? (
+          <Notice kind="warn">{t('grok.reauthRequired')}</Notice>
         ) : null}
 
         {pendingSignIn ? (
           <div style={{ display: 'grid', gap: '8px' }}>
             <Notice kind="busy">
-              {codeNotice ? t('grok.deviceHint') : latestNotice?.message || t('grok.starting')}
+              {!localSignIn ? t('grok.externalSignIn') : codeNotice ? t('grok.deviceHint') : latestNotice?.message || t('grok.starting')}
             </Notice>
             {codeNotice?.code ? (
               <CodeBlock
@@ -711,19 +734,24 @@ function GrokProviderCard({
                   {t('grok.action.openPage')} ↗
                 </a>
               ) : null}
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  void runAction(() => api.cancelGrokSignIn())
-                }}
-              >
-                {t('grok.action.cancelSignIn')}
-              </Button>
+              {localSignIn ? (
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    void runAction(() => api.cancelGrokSignIn())
+                  }}
+                >
+                  {t('grok.action.cancelSignIn')}
+                </Button>
+              ) : null}
             </Row>
           </div>
         ) : null}
 
         {phaseText ? <Notice kind="busy">{phaseText}</Notice> : null}
+        {oauth?.status === 'cancelled' && !pendingSignIn && !running ? (
+          <Notice kind="info">{t('grok.signInCancelled')}</Notice>
+        ) : null}
         {signedIn && !configured && !running && !pendingSignIn ? (
           <Notice kind="info">{t('grok.signedInNotSynced')}</Notice>
         ) : null}
@@ -731,44 +759,46 @@ function GrokProviderCard({
         {notLoaded ? <Notice kind="warn">{t('group.notLoadedHint')}</Notice> : null}
         {activeError ? <Notice kind="error">{activeError}</Notice> : null}
 
+        {signedIn && !running && !pendingSignIn ? (
+          <div style={{ ...MUTED_STYLE, fontSize: '12px' }}>
+            <div>{t('grok.catalogScope')}</div>
+            {catalogReport ? (
+              <div>
+                {t('grok.catalogLastScan', { count: catalogReport.models.length, skipped: skippedModels.length })}
+                {skippedPreview ? `: ${skippedPreview}${skippedModels.length > 5 ? '…' : ''}` : ''}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {!running && !pendingSignIn ? (
           <Row between>
             <Row>
-              {!signedIn ? (
+              {signedIn ? (
                 <Button
-                  variant="primary"
-                  disabled={busy || !authAvailable}
-                  onClick={() => {
-                    void runAction(() => api.startGrokSignIn())
-                  }}
-                >
-                  {t('grok.action.signIn')}
-                </Button>
-              ) : !configured ? (
-                <Button
-                  variant="primary"
+                  variant={configured ? undefined : 'primary'}
                   disabled={busy}
                   onClick={() => {
                     void runAction(() => api.startConnect('grok-xai'))
                   }}
                 >
-                  {t('grok.action.syncModels')}
+                  {t(configured ? 'grok.action.resyncModels' : 'grok.action.syncModels')}
                 </Button>
-              ) : (
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                    void runAction(() => api.startConnect('grok-xai'))
-                  }}
-                >
-                  {t('grok.action.resyncModels')}
-                </Button>
-              )}
+              ) : null}
+              <Button
+                variant={signedIn ? 'subtle' : 'primary'}
+                disabled={busy || !authAvailable}
+                onClick={() => {
+                  void runAction(() => api.startGrokSignIn())
+                }}
+              >
+                {t(hasGrant || reauthRequired ? 'grok.action.signInAgain' : 'grok.action.signIn')}
+              </Button>
             </Row>
 
             {configured ? (
               <Row>
-                {signedIn ? (
+                {hasGrant ? (
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
@@ -792,7 +822,7 @@ function GrokProviderCard({
                   }}
                 />
               </Row>
-            ) : signedIn ? (
+            ) : hasGrant ? (
               <Row>
                 <ConfirmButton
                   label={t('grok.action.signOut')}
@@ -807,12 +837,9 @@ function GrokProviderCard({
           </Row>
         ) : null}
 
-        <GrokSubscriptionBar
-          api={api}
-          enabled={signedIn && !running && !pendingSignIn}
-          active={active}
-          t={t}
-        />
+        {signedIn && !running && !pendingSignIn ? (
+          <GrokSubscriptionBar snap={snap} refreshing={refreshing} onRefresh={() => { void load(true) }} t={t} />
+        ) : null}
       </div>
     </Card>
   )

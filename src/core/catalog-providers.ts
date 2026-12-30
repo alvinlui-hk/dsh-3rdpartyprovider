@@ -13,9 +13,9 @@
  * appended as bare `{ id }` otherwise, so pi-ai keeps resolving their native metadata by ID.
  */
 import { StarapiError } from './errors.js'
-import { applyEffortsToUnladdered, applySpecsToBare, isBareModelEntry, lacksEfforts, ModelsDevSource } from './model-specs.js'
-import type { ModelSpecSource, SpecGroupId } from './model-specs.js'
-import { isCatalogModelSupported, isDedicatedPlanEndpoint, planSupports } from './families.js'
+import { entryFromSpec, isBareModelEntry, lacksEfforts, ModelsDevSource } from './model-specs.js'
+import type { ModelSpec, ModelSpecSource, SpecGroupId } from './model-specs.js'
+import { isCatalogModelSupported, planSupports } from './families.js'
 import type { FamilyDefinition, StoredModelLike, StoredProviderProfile } from './families.js'
 
 export const CATALOG_LIST_TIMEOUT_MS = 25_000
@@ -38,7 +38,7 @@ export function catalogAuthHeaders(family: FamilyDefinition, key: string): Recor
 }
 
 export interface CatalogScanResult {
-  /** Chat-capable IDs the endpoint currently advertises, in endpoint order. */
+  /** Plausible chat IDs the endpoint advertises within the entitlement filter, in endpoint order. */
   ids: string[]
   /** IDs filtered out as non-chat (image/video/audio/embedding) or router/meta entries. */
   skipped: string[]
@@ -57,18 +57,40 @@ export function parseCatalogModelIds(payload: unknown): string[] {
   const out: string[] = []
   const seen = new Set<string>()
   for (const row of rows) {
+    const entry = row !== null && typeof row === 'object' ? row as Record<string, unknown> : undefined
     const id =
       typeof row === 'string'
         ? row
-        : row !== null && typeof row === 'object'
-          ? String((row as Record<string, unknown>).id ?? (row as Record<string, unknown>).model_id ?? '')
-          : ''
+        : typeof entry?.id === 'string'
+          ? entry.id
+          : typeof entry?.model_id === 'string' ? entry.model_id : ''
     const trimmed = id.trim()
-    if (!trimmed || seen.has(trimmed)) continue
+    if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed) || seen.has(trimmed)) continue
     seen.add(trimmed)
     out.push(trimmed)
   }
   return out
+}
+
+/** Only known HTTPS Token Plan list endpoints may bypass the documented entitlement allowlist. */
+function isTrustedPlanList(family: FamilyDefinition, root: string): boolean {
+  if (family.id !== 'qwen-plan') return false
+  try {
+    const url = new URL(root)
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || url.search || url.hash) return false
+    const path = url.pathname.replace(/\/+$/, '')
+    switch (url.hostname) {
+      case 'token-plan.maas.qwencloudapi.com':
+      case 'token-plan.maas.qianwenaiapi.com':
+        return path === '/compatible-mode/v1'
+      case 'token-plan.dashscope.aliyuncs.com':
+        return path === '/v1'
+      default:
+        return false
+    }
+  } catch {
+    return false
+  }
 }
 
 export async function scanCatalogModels(
@@ -83,6 +105,7 @@ export async function scanCatalogModels(
     response = await fetchImpl(url, {
       headers: catalogAuthHeaders(family, key),
       signal: AbortSignal.timeout(CATALOG_LIST_TIMEOUT_MS),
+      redirect: 'manual',
     })
   } catch (error) {
     throw new StarapiError('NETWORK', error instanceof Error ? error.message : String(error))
@@ -100,13 +123,12 @@ export async function scanCatalogModels(
     throw new StarapiError('UPSTREAM', `${family.displayName} model list was not JSON`)
   }
   const all = parseCatalogModelIds(payload)
-  const trustEndpointPlanFilter = isDedicatedPlanEndpoint(family.id, root)
+  const trustEndpointPlanFilter = isTrustedPlanList(family, root)
   const ids: string[] = []
   const skipped: string[] = []
   for (const id of all) {
     // Z.ai and MiniMax advertise their whole public catalogue on `/models`, so we intersect with
-    // the plan allowlist. Qwen's dedicated `token-plan.*` host already returns only the caller's
-    // subscription models, so every chat model there is trusted (enabling Day-0 discovery).
+    // the plan allowlist. Only known dedicated Qwen Token Plan URLs may establish additional IDs.
     if (family.isModel(id) && (trustEndpointPlanFilter || planSupports(family.id, id))) ids.push(id)
     else skipped.push(id)
   }
@@ -141,6 +163,16 @@ export interface CatalogMergePlan {
   refusal?: 'model-overrides' | 'models-not-array'
 }
 
+function permitsEfforts(model: StoredModelLike, profile: StoredProviderProfile | undefined): boolean {
+  return (model.compat?.supportsReasoningEffort ?? profile?.compat?.supportsReasoningEffort) !== false
+}
+
+function entryWithEffortPolicy(model: StoredModelLike & { id: string }, spec: ModelSpec, profile: StoredProviderProfile | undefined): StoredModelLike {
+  const entry = entryFromSpec(model.id, spec)
+  if (!permitsEfforts(model, profile)) delete entry.reasoningEfforts
+  return entry
+}
+
 /**
  * Append-only merge.
  *
@@ -172,21 +204,39 @@ export async function planCatalogModels(
     if (configured.has(id)) continue
     configured.add(id)
     added.push(id)
-    appended.push({ id })
+    const model = { id }
+    const spec = await specs.spec(family.id as SpecGroupId, id)
+    appended.push(spec ? entryWithEffortPolicy(model, spec, profile) : model)
   }
-  const { models } = await applySpecsToBare(specs, family.id as SpecGroupId, appended)
   // Existing objects are passed through by reference so their bytes cannot change.
-  return { added, value: [...existing, ...models] }
+  return { added, value: [...existing, ...appended] }
+}
+
+/** Keep the count and persisted fill on the same decision path; never replace explicit fields. */
+function fillEntry(model: StoredModelLike & { id: string }, spec: ModelSpec, profile: StoredProviderProfile | undefined):
+  { value: StoredModelLike; kind: 'metadata' | 'effort' } | undefined {
+  if (isBareModelEntry(model)) {
+    const value = entryWithEffortPolicy(model, spec, profile)
+    return isBareModelEntry(value) ? undefined : { value, kind: 'metadata' }
+  }
+  const patch: StoredModelLike = {}
+  if (model.contextWindow === undefined && spec.contextWindow !== undefined && (model.maxTokens ?? 0) <= spec.contextWindow) {
+    patch.contextWindow = spec.contextWindow
+  }
+  if (model.maxTokens === undefined && spec.maxTokens !== undefined &&
+      spec.maxTokens <= (model.contextWindow ?? patch.contextWindow ?? Infinity)) {
+    patch.maxTokens = spec.maxTokens
+  }
+  if (lacksEfforts(model) && permitsEfforts(model, profile) && spec.reasoningEfforts !== undefined) {
+    patch.reasoningEfforts = { ...spec.reasoningEfforts }
+  }
+  if (Object.keys(patch).length === 0) return undefined
+  return { value: { ...model, ...patch }, kind: patch.maxTokens !== undefined || patch.contextWindow !== undefined ? 'metadata' : 'effort' }
 }
 
 /**
- * Bring the route's rows up to what the spec source can verify, in two non-overlapping cases:
- *
- * 1. a **bare `{ id }`** row gets its full spec (name, context, output cap, modalities, ladder);
- * 2. a row that already carries metadata but **no effort list** gets only the ladder added —
- *    every other field is the user's and stays as is.
- *
- * A row that already declares an effort list is never touched.
+ * An explicit fill gives a bare row its spec; on other rows it supplies only absent limits and
+ * effort mappings. A user-authored value always wins, including a disabled effort selector.
  */
 export async function planSpecFill(
   family: FamilyDefinition,
@@ -194,10 +244,21 @@ export async function planSpecFill(
   specs: ModelSpecSource,
 ): Promise<{ value: StoredModelLike[]; filled: string[]; effortFilled: string[] }> {
   const raw = Array.isArray(profile?.models) ? profile!.models! : []
-  if (raw.length === 0) return { value: [...raw], filled: [], effortFilled: [] }
-  const bare = await applySpecsToBare(specs, family.id as SpecGroupId, raw)
-  const effort = await applyEffortsToUnladdered(specs, family.id as SpecGroupId, bare.models)
-  return { value: effort.models, filled: bare.filled, effortFilled: effort.effortFilled }
+  if (profile?.modelOverrides && Object.keys(profile.modelOverrides).length > 0) return { value: [...raw], filled: [], effortFilled: [] }
+  const filled: string[] = []
+  const effortFilled: string[] = []
+  const value: StoredModelLike[] = []
+  for (const model of raw) {
+    if (typeof model?.id !== 'string') {
+      value.push(model)
+      continue
+    }
+    const spec = await specs.spec(family.id as SpecGroupId, model.id)
+    const result = spec && fillEntry({ ...model, id: model.id }, spec, profile)
+    if (result) (result.kind === 'metadata' ? filled : effortFilled).push(model.id)
+    value.push(result?.value ?? model)
+  }
+  return { value, filled, effortFilled }
 }
 
 /**
@@ -212,6 +273,7 @@ export function countSpecFillNow(
   profile: StoredProviderProfile | undefined,
   source: ModelSpecSource,
 ): number | undefined {
+  if (profile?.modelOverrides && Object.keys(profile.modelOverrides).length > 0) return 0
   if (!isModelsDevSource(source)) return undefined
   source.warm()
   if (!source.loaded) return undefined
@@ -224,7 +286,7 @@ export function countSpecFillNow(
     const spec = source.specNow(family.id as SpecGroupId, id)
     if (spec === 'not-loaded') return undefined
     if (spec === undefined) continue
-    if (isBareModelEntry(m) || (lacksEfforts(m) && spec.reasoningEfforts !== undefined)) n += 1
+    if (fillEntry({ ...m, id }, spec, profile)) n += 1
   }
   return n
 }

@@ -24,7 +24,6 @@ import {
 } from '../../shared/rpc-contract.js'
 import type {
   GroupId,
-  GroupModelView,
   GroupStateView,
   ModelRowView,
   ModelsResult,
@@ -39,12 +38,6 @@ const DEFAULT_T = createStaticTranslator('zh')
 
 const MUTED_STYLE: React.CSSProperties = { color: 'var(--dpui-muted)' }
 const DESC_STYLE: React.CSSProperties = { color: 'var(--dpui-subtle)', fontSize: 'var(--dpui-fs-xs, 12px)' }
-
-function effectiveContextTokens(model: GroupModelView): number | null {
-  if (typeof model.contextWindow === 'number') return model.contextWindow
-  if (model.group === 'claude' || model.group === 'rc-claude') return 1_000_000
-  return null
-}
 
 interface QuickTestModelOption {
   id: string
@@ -346,7 +339,7 @@ export function ModelsTab({
       const effortsText = EFFORT_ORDER.filter((lvl) => model.efforts.includes(lvl))
         .map((lvl) => t(`effort.${lvl}`))
         .join(' · ')
-      const ctxTokens = formatTokens(effectiveContextTokens(model))
+      const ctxTokens = model.contextWindow === null ? t('models.unknown') : formatTokens(model.contextWindow)
       const maxOutTokens = formatTokens(model.maxTokens)
 
       const metaParts: string[] = [t('models.contextMeta', { value: ctxTokens })]
@@ -367,6 +360,8 @@ export function ModelsTab({
           ? t('models.reasoningNone')
           : t('models.reasoningFixed')
         metaParts.push(t('models.effortsMeta', { value: fixedText }))
+      } else {
+        metaParts.push(t('models.effortsMeta', { value: t('models.unknown') }))
       }
 
       // The v1.x ModelItem has no hover `title`; keep the cached / long-context price details

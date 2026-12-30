@@ -433,19 +433,17 @@ describe('5. dsh-llm-pi-ai off-only reasoningEfforts guard & Grok billing limit:
     expect(ladderFromValues(['none', 'low'])).toEqual({ off: 'none', low: 'low' })
   })
 
-  it('handles limit:0 exhausted accounts and throws UPSTREAM when billing carries no usage fields', () => {
+  it('distinguishes exhausted, unknown, and malformed billing', () => {
     const exhausted = parseGrokBilling({
       subscription_tier: 'SuperGrok',
       config: { used: { val: 500 }, monthlyLimit: { val: 0 } },
     })
     expect(exhausted.percent).toBe(100)
 
-    expect(() =>
-      parseGrokBilling({
-        subscription_tier: 'SuperGrok',
-        config: {},
-      }),
-    ).toThrow(/no usage percentage/)
+    expect(parseGrokBilling({ config: { used: { val: 0 }, monthlyLimit: { val: 0 } } }).percent).toBeNull()
+    expect(parseGrokBilling({ subscription_tier: 'SuperGrok', config: {} })).toMatchObject({ plan: 'SuperGrok', percent: null })
+    expect(() => parseGrokBilling({ config: [] })).toThrow(/no config/)
+    expect(() => parseGrokBilling({ config: {}, error: { code: 'server_error' } })).toThrow(/error response/)
   })
 })
 

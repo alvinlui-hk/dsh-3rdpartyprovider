@@ -111,6 +111,18 @@ were intentionally deferred rather than merged in full:
 > per-account warm-cache CLI union (`CatalogStore` unions warm `catalog.json` entries with live
 > `agy models` output once per account/process and resets on account switch).
 
+### Antigravity v3.0.3 follow-up (2026-12-30)
+
+Reviewed [`e9b4eb4..f940926`](https://github.com/AlaIchhe/dsh-antigravity-acp/compare/e9b4eb4...f940926) against the latest session report and our v2.6.x source. Keep the full-merge baseline pinned. This is not a wholesale v3 migration.
+
+| Area | Recommendation / status |
+|---|---|
+| Effective context | **Selectively adopted in 2.6.2.** [Upstream `7a571d1`](https://github.com/AlaIchhe/dsh-antigravity-acp/commit/7a571d12e0c1a9e6ee69eaae543bd62db7404ba3) and [upstream test claims](https://github.com/AlaIchhe/dsh-antigravity-acp/blob/f940926a723ac3cd08a2d7415765f089f37890e5/docs/claims.md) distinguish the older CLI's 512,000 prompt-compaction threshold from verified limits on newer runtimes. Our policy checks the live official ACP handshake and effective override, keeps the legacy ceiling otherwise, and does not introduce a global environment default or apply those limits to unknown models. |
+| Small hardening candidates | Single-handle bounded settings-file reads; safe native-tool denial diagnostics; distinguish transient primary-account probes from definitive revocation. Port separately, without changing tool or account policy. |
+| Conversation stability | Port the non-evicting oversized-prompt guard and replay trimming after testing our existing checkpoint/fingerprint compatibility. Treat MCP tool preload, retry/cooldown and cold boot as a separate lifecycle change. |
+| Later, with runtime verification | Compare real native ACP `turnUsage` against the existing accounting path before removing OTel, and verify Windows installer behavior separately. |
+| Keep unchanged | No removal of the primary account, no dependency-floor or UI major upgrade, no managed CustomAgent/permission hook rollout, no enterprise gateway, no streaming quota rewrite. Existing DSH dual-key and checkpoint/switchback work remains in place. |
+
 ## How the periodic check works
 
 A scheduled task compares each upstream HEAD against the baseline commit above, using:

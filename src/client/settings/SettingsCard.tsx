@@ -82,6 +82,7 @@ export function ThirdPartySettingsCard({
 
   const aliveRef = React.useRef(true)
   const statesReqRef = React.useRef(0)
+  const manualStatesReqRef = React.useRef(0)
   const agyModelsReqRef = React.useRef(0)
   const baselineHiddenRef = React.useRef<string[]>([])
   const desiredHiddenRef = React.useRef<string[]>([])
@@ -136,11 +137,14 @@ export function ThirdPartySettingsCard({
   )
 
   const loadStates = React.useCallback(
-    async (manual = false) => {
+    async (manual = false, readAgy = true) => {
       const reqId = ++statesReqRef.current
-      if (manual) setRefreshingStates(true)
+      if (manual) {
+        manualStatesReqRef.current = reqId
+        setRefreshingStates(true)
+      }
       try {
-        const [res] = await Promise.all([api.getAllStates(), loadAgyState(manual)])
+        const [res] = await Promise.all([api.getAllStates(), readAgy ? loadAgyState(manual) : undefined])
         if (!aliveRef.current || reqId !== statesReqRef.current) return
         setGroups(res.groups)
         setStatesError(null)
@@ -149,7 +153,8 @@ export function ThirdPartySettingsCard({
           setStatesError(formatErrorText(t, err))
         }
       } finally {
-        if (aliveRef.current && manual && reqId === statesReqRef.current) {
+        // Background polling may supersede the group snapshot, but it does not own this spinner.
+        if (aliveRef.current && manual && reqId === manualStatesReqRef.current) {
           setRefreshingStates(false)
         }
       }
@@ -263,7 +268,8 @@ export function ThirdPartySettingsCard({
         clearInterval(timer)
         return
       }
-      void loadStates(false)
+      // Warming Coding Plan specs has no bearing on AGY and must not supersede a live AGY scan.
+      void loadStates(false, false)
     }, 500)
     return () => clearInterval(timer)
   }, [specsLoading, loadStates])

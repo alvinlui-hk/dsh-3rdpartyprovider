@@ -134,24 +134,30 @@ export function classifyRcAvailability(result: RelayHttpResult): AvailabilityRes
  */
 export function classifyEffort(result: RelayHttpResult, requested?: string): boolean | undefined {
   if (result.status === 200) {
+    if (result.json?.error) return undefined
     const reasoning = result.json?.reasoning
     const echoed = reasoning && typeof reasoning === 'object' ? (reasoning as { effort?: unknown }).effort : undefined
-    if (requested !== undefined && typeof echoed === 'string' && echoed !== requested) return false
-    return true
+    if (requested === undefined) return true
+    return typeof echoed === 'string' && echoed.length > 0 ? echoed === requested : undefined
   }
-  if (result.status === 400) return false
+  if (result.status === 400 || result.status === 422) {
+    if (requested === undefined && result.status === 400) return false
+    if (/\b(?:reasoning[._ ]+)?effort\b/i.test(`${result.errorType ?? ''} ${result.message}`)) return false
+  }
   return undefined
 }
 
 /** Whether `effort: "none"` genuinely switches thinking off (echoed `none`). */
 export function classifyOff(result: RelayHttpResult): boolean | undefined {
   if (result.status === 200) {
-    const reasoning = result.json?.reasoning
-    const echoed = reasoning && typeof reasoning === 'object' ? (reasoning as { effort?: unknown }).effort : undefined
-    return echoed === 'none'
+    const usage = result.json?.usage
+    const details = usage && typeof usage === 'object' ? (usage as { output_tokens_details?: unknown }).output_tokens_details : undefined
+    const tokens = details && typeof details === 'object' ? (details as { reasoning_tokens?: unknown }).reasoning_tokens : undefined
+    // A gateway can echo `none` but still execute a reasoning pass. A positive count disproves Off.
+    if (typeof tokens === 'number' && tokens > 0) return false
+    return classifyEffort(result, 'none')
   }
-  if (result.status === 400) return false
-  return undefined
+  return classifyEffort(result, 'none')
 }
 
 export type ReasoningEffortsMap = Record<string, string | null>
@@ -162,8 +168,10 @@ export interface BuiltModelEntry {
   input: Array<'text' | 'image'>
   contextWindow?: number
   maxTokens?: number
-  reasoningEfforts: ReasoningEffortsMap | false
+  reasoningEfforts?: ReasoningEffortsMap | false
   pricing?: ModelPricingView
+  /** Relay catalog–only provenance. Never sent to pi-ai settings or the settings UI. */
+  relayProbe?: RelayProbeFacts
 }
 
 export interface ProbedRelayModelEntry extends BuiltModelEntry {
@@ -173,15 +181,25 @@ export interface ProbedRelayModelEntry extends BuiltModelEntry {
   reasoningEfforts: ReasoningEffortsMap
 }
 
-export interface ModelProbeOutcome {
-  id: string
-  state: 'ok' | 'auth' | 'missing' | 'unknown'
-  verified?: boolean
-  reason?: string
+export interface RelayProbeFacts {
   off?: boolean
   xhigh?: boolean
   max?: boolean
   cap?: number
+}
+
+export interface ListedRelaySpec {
+  contextWindow?: number
+  maxTokens?: number
+  /** Known, separately selectable levels; false is an explicit non-reasoning declaration. */
+  reasoningEfforts?: Readonly<ReasoningEffortsMap> | false
+}
+
+export interface ModelProbeOutcome extends RelayProbeFacts {
+  id: string
+  state: 'ok' | 'auth' | 'missing' | 'unknown'
+  verified?: boolean
+  reason?: string
 }
 
 export function claudeEfforts(id: string, off: boolean): ReasoningEffortsMap {
@@ -283,6 +301,7 @@ export interface StoredModelLike {
   compat?: Record<string, unknown>
   /** Catalog-only pricing metadata; stripped before writing `llm-pi-ai` profile routes. */
   pricing?: ModelPricingView
+  relayProbe?: RelayProbeFacts
 }
 
 export interface StoredProviderProfile {
@@ -303,6 +322,68 @@ function readEfforts(model: StoredModelLike | undefined): Record<string, string 
   return typeof model.reasoningEfforts === 'object' ? model.reasoningEfforts : undefined
 }
 
+const RELAY_THINKING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+
+function positiveCapacity(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+function isLegacyClaudeContext(id: string, capacity: number | undefined): boolean {
+  return capacity === 1_000_000 && claudeContextWindow(id) === 200_000
+}
+
+/** Apply fresh evidence field by field without promoting stale observations to current verification. */
+export function buildRelayModelEntry(
+  family: FamilyDefinition,
+  probe: ModelProbeOutcome,
+  declared: ListedRelaySpec | undefined,
+  previous: StoredModelLike | undefined,
+): BuiltModelEntry {
+  const prevFacts = previous?.relayProbe
+  const facts: RelayProbeFacts = {}
+  for (const level of ['off', 'xhigh', 'max'] as const) {
+    const measured = probe[level] ?? prevFacts?.[level]
+    if (typeof measured === 'boolean') facts[level] = measured
+  }
+  const measuredCap = positiveCapacity(probe.cap)
+  const knownCap = measuredCap ?? positiveCapacity(prevFacts?.cap)
+  if (knownCap !== undefined) facts.cap = knownCap
+  const fallback = family.entry({ ...probe, ...facts })
+
+  const oldLevels = previous?.reasoningEfforts
+  const selected = declared?.reasoningEfforts ?? oldLevels ?? fallback.reasoningEfforts
+  const defaults = fallback.reasoningEfforts
+  const reasoning: ReasoningEffortsMap = {}
+  if (defaults && Object.hasOwn(defaults, 'off') && (declared?.reasoningEfforts !== false || probe.off === true)) {
+    reasoning.off = defaults.off!
+  }
+  for (const level of RELAY_THINKING_LEVELS) {
+    // A previous observed refusal still beats an advertisement when the current probe is inconclusive.
+    const observation = level === 'xhigh' || level === 'max'
+      ? probe[level] ?? (facts[level] === false || declared?.reasoningEfforts === undefined ? facts[level] : undefined)
+      : undefined
+    const mapping = selected ? selected[level] : undefined
+    if (observation === true) reasoning[level] = level
+    else if (observation !== false && typeof mapping === 'string' && mapping) reasoning[level] = mapping
+  }
+
+  const previousContext = positiveCapacity(previous?.contextWindow)
+  const legacyContext = family.id === 'claude' && isLegacyClaudeContext(probe.id, previousContext)
+  const contextWindow = declared?.contextWindow ?? (legacyContext ? undefined : previousContext) ?? fallback.contextWindow
+  const statedCap = declared?.maxTokens
+  // Bucket probes establish an accepted output request size, not the exact vendor ceiling.
+  const maxTokens = measuredCap !== undefined
+    ? Math.min(measuredCap, statedCap ?? measuredCap)
+    : statedCap ?? positiveCapacity(previous?.maxTokens) ?? fallback.maxTokens
+  return {
+    ...fallback,
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(maxTokens === undefined ? {} : { maxTokens: Math.min(maxTokens, contextWindow ?? maxTokens) }),
+    reasoningEfforts: RELAY_THINKING_LEVELS.some((level) => Object.hasOwn(reasoning, level)) ? reasoning : false,
+    ...(Object.keys(facts).length > 0 ? { relayProbe: facts } : {}),
+  }
+}
+
 export function claudeRepairReasons(profile: StoredProviderProfile): string[] {
   const reasons: string[] = []
   if (profile.api !== 'anthropic-messages') reasons.push('protocol')
@@ -310,9 +391,10 @@ export function claudeRepairReasons(profile: StoredProviderProfile): string[] {
   const models = Array.isArray(profile.models) ? profile.models : []
   if (
     models.some((model) => {
-      const expected = claudeContextWindow(String(model?.id ?? ''))
-      const actual = typeof model?.contextWindow === 'number' ? model.contextWindow : 1_000_000
-      return actual !== expected
+      const actual = positiveCapacity(model?.contextWindow)
+      // An older plugin wrote a bogus 1M default for Claude 4.5. Flag that exact legacy value,
+      // not every context differing from the built-in default.
+      return actual === undefined || isLegacyClaudeContext(String(model?.id ?? ''), actual)
     })
   ) {
     reasons.push('context')
@@ -333,7 +415,7 @@ export function codexRepairReasons(profile: StoredProviderProfile): string[] {
     reasons.push('off-ignored')
   }
   if (models.some((model) => NON_CHAT_MODEL.test(String(model?.id ?? '')))) reasons.push('non-chat')
-  if (models.some((model) => !NON_CHAT_MODEL.test(String(model?.id ?? '')) && readEfforts(model) === undefined)) {
+  if (models.some((model) => !NON_CHAT_MODEL.test(String(model?.id ?? '')) && model?.reasoningEfforts !== false && readEfforts(model) === undefined)) {
     reasons.push('no-levels')
   }
   if (models.some((model) => !NON_CHAT_MODEL.test(String(model?.id ?? '')) && typeof model?.contextWindow !== 'number')) {
@@ -354,7 +436,7 @@ export function rcRepairReasons(profile: StoredProviderProfile): string[] {
   ) {
     reasons.push('off-ignored')
   }
-  if (models.some((model) => readEfforts(model) === undefined)) reasons.push('no-levels')
+  if (models.some((model) => model?.reasoningEfforts !== false && readEfforts(model) === undefined)) reasons.push('no-levels')
   if (models.some((model) => typeof model?.contextWindow !== 'number')) reasons.push('context')
   return reasons
 }
@@ -374,7 +456,7 @@ export function rcCodexRepairReasons(profile: StoredProviderProfile): string[] {
   }
   if (models.some(badOff)) reasons.push('off-fake')
   if (models.some((model) => NON_CHAT_MODEL.test(String(model?.id ?? '')))) reasons.push('non-chat')
-  if (chat.some((model) => readEfforts(model) === undefined)) reasons.push('no-levels')
+  if (chat.some((model) => model?.reasoningEfforts !== false && readEfforts(model) === undefined)) reasons.push('no-levels')
   if (chat.some((model) => typeof model?.contextWindow !== 'number')) reasons.push('context')
   return reasons
 }
@@ -619,7 +701,7 @@ export function catalogRepairReasons(): string[] {
 
 function stripCatalogOnlyModelFields(model: StoredModelLike): StoredModelLike {
   if (!model || typeof model !== 'object') return model
-  const { pricing: _pricing, ...clean } = model
+  const { pricing: _pricing, relayProbe: _relayProbe, ...clean } = model
   return clean
 }
 

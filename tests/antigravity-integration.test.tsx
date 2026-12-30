@@ -336,7 +336,7 @@ describe('v2.2.0 Google Antigravity (ACP) host & RPC integration', () => {
       expect(carbonRow?.efforts).toEqual(['low', 'medium', 'high'])
       expect(carbonRow?.contextWindow).toBe(512_000)
 
-      // 3. QuickTest automatically passes defaultEffort ('high') when effort is omitted
+      // 3. QuickTest leaves the ACP default untouched when this model has no observed default.
       const testRes = await controller.testModel({
         group: 'antigravity-acp',
         model: 'gemini-4-carbon',
@@ -344,13 +344,16 @@ describe('v2.2.0 Google Antigravity (ACP) host & RPC integration', () => {
       expect(testRes.passed).toBe(true)
       expect(testRes.group).toBe('antigravity-acp')
       expect(testRes.providerId).toBe('antigravity-acp')
-      expect(testRes.effort).toBe('high')
+      expect(testRes.effort).toBeNull()
       expect(testRes.text).toBe('pong')
       expect(seenStreamRequests.at(-1)).toMatchObject({
         provider: 'antigravity-acp',
         model: 'gemini-4-carbon',
-        reasoningEffort: 'high',
       })
+      expect(seenStreamRequests.at(-1)).not.toHaveProperty('reasoningEffort')
+      const hydrogenDefault = await controller.testModel({ group: 'antigravity-acp', model: 'gemini-4-hydrogen' })
+      expect(hydrogenDefault.effort).toBe('high')
+      expect(seenStreamRequests.at(-1)).toMatchObject({ reasoningEffort: 'high' })
 
       // Rejects xhigh on Carbon (which only supports low/medium/high), allows xhigh on Hydrogen
       await expect(

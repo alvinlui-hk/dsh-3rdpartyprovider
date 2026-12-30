@@ -13,6 +13,7 @@ import {
   catalogModelsUrl,
   parseCatalogModelIds,
   planCatalogModels,
+  planSpecFill,
   scanCatalogModels,
   unsupportedConfiguredIds,
 } from '../src/core/catalog-providers.js'
@@ -113,6 +114,7 @@ describe('catalog endpoint wiring', () => {
     expect(parseCatalogModelIds(['d', 'd', ' e '])).toEqual(['d', 'e'])
     expect(parseCatalogModelIds(null)).toEqual([])
     expect(parseCatalogModelIds({ nope: 1 })).toEqual([])
+    expect(parseCatalogModelIds({ data: [{ id: 42 }, { id: {} }, { model_id: false }, { id: 'not an id' }, { id: 'valid/id' }] })).toEqual(['valid/id'])
   })
 })
 
@@ -147,6 +149,20 @@ describe('live scan filters non-chat models', () => {
     expect(zai.ids).toEqual(['glm-5.3', 'glm-5.3-flash', 'glm-5.4'])
     expect(zai.skipped).toContain('glm-4.5')
     expect(zai.skipped).toContain('glm-5.2')
+  })
+
+  it('trusts dynamic Qwen plan IDs only from known dedicated HTTPS list URLs', async () => {
+    const qwen = FAMILIES['qwen-plan']
+    const fetchImpl = (async (_url, request) => {
+      expect(request?.redirect).toBe('manual')
+      return jsonResponse({ data: [{ id: 'qwen4-max' }, { id: 'qwen-new-day-zero' }] })
+    }) as typeof fetch
+    for (const root of [qwen.defaultRoot, 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', 'https://token-plan.dashscope.aliyuncs.com/v1']) {
+      expect((await scanCatalogModels(qwen, root, 'K', fetchImpl)).ids).toEqual(['qwen4-max', 'qwen-new-day-zero'])
+    }
+    for (const root of ['https://token-plan.unrelated.example/compatible-mode/v1', qwen.defaultRoot.replace('/compatible-mode', '/proxy'), qwen.defaultRoot.replace('https:', 'http:')]) {
+      expect(await scanCatalogModels(qwen, root, 'K', fetchImpl)).toEqual({ ids: ['qwen4-max'], skipped: ['qwen-new-day-zero'] })
+    }
   })
 
   it('maps 401/403 to KEY_INVALID and other failures to UPSTREAM', async () => {
@@ -195,6 +211,15 @@ describe('model-spec source (models.dev + measured exceptions)', () => {
   it('ignores a reasoning_options blob on a non-reasoning row', () => {
     const row = { limit: { context: 1 }, reasoning: false, reasoning_options: [{ type: 'effort', values: ['low'] }] }
     expect(specFromModelsDev(row)!.reasoningEfforts).toBeUndefined()
+  })
+
+  it('ignores budget, format and untyped descriptors rather than interpreting them as efforts', () => {
+    const noise = [{ type: 'budget', values: ['low'] }, { type: 'format', values: ['max'] }, { values: ['high'] }]
+    const model = { reasoning: true, limit: { context: 100 } }
+    expect(specFromModelsDev({ ...model, reasoning_options: noise })?.reasoningEfforts).toBeUndefined()
+    expect(specFromModelsDev({ ...model, reasoning_options: [
+      ...noise, { type: 'effort', values: ['none'] }, { type: 'effort', values: ['low', 'high'] },
+    ] })?.reasoningEfforts).toEqual({ low: 'low', high: 'high' })
   })
 
   it('returns undefined for a row with nothing usable, so the entry stays bare', () => {
@@ -488,15 +513,14 @@ describe('plan allowlist and explicit pruning', () => {
     await h.controller.disposeAsync()
   })
 
-  it('fills specs into bare MiniMax rows and never touches a tuned entry', async () => {
-    // A user-authored entry: has a custom name and its own effort list, so it must stay untouched.
+  it('fills bare MiniMax rows and fills only missing limits on a tuned entry', async () => {
     const tuned = { id: 'MiniMax-M3.1-Flash', name: 'Flash (mine)', maxTokens: 999, reasoningEfforts: { high: 'high' } }
     const h = harness({
       minimax: { apiKeyEnv: 'MINIMAX_API_KEY', models: [{ id: 'MiniMax-M4' }, tuned] },
     }, MINIMAX_LIVE, { MINIMAX_API_KEY: 'K' })
 
     const before = await h.controller.getGroupState('minimax')
-    expect(before.specFillPending).toBe(1)
+    expect(before.specFillPending).toBe(2)
     expect(before.models.find((m) => m.id === 'MiniMax-M4')?.contextWindow).toBeNull()
     expect(before.models.find((m) => m.id === 'MiniMax-M4')?.efforts).toEqual([])
 
@@ -511,6 +535,7 @@ describe('plan allowlist and explicit pruning', () => {
     // The user-authored entry keeps its custom values and does NOT gain the source's ladder.
     const mine = after.models.find((m) => m.id === 'MiniMax-M3.1-Flash')!
     expect(mine.name).toBe('Flash (mine)')
+    expect(mine.contextWindow).toBe((await snapshotSource().spec('minimax', tuned.id))!.contextWindow)
     expect(mine.maxTokens).toBe(999)
     expect(mine.efforts).toEqual(['high'])
     // A second run is a no-op.
@@ -536,13 +561,31 @@ describe('plan allowlist and explicit pruning', () => {
   })
 
   it('never overrides an effort list the user already declared', async () => {
-    const userRow = { id: 'glm-5.3', name: 'GLM-5.3', reasoningEfforts: { high: 'high' } }
+    const userRow = { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 42, maxTokens: 23, reasoningEfforts: { high: 'high' } }
     const h = harness({ zai: { apiKeyEnv: 'ZAI_API_KEY', models: [userRow] } }, ZAI_LIVE, { ZAI_API_KEY: 'K' })
     expect((await h.controller.getGroupState('zai')).specFillPending).toBe(0)
     await h.controller.fillCatalogSpecs('zai')
     expect(h.writes).toEqual([])
     expect(h.providers().zai!.models![0]).toEqual(userRow)
     await h.controller.disposeAsync()
+  })
+
+  it('preserves explicit opt-outs on scan and fill, and never adds a cap that contradicts an authored limit', async () => {
+    const family = FAMILIES.zai
+    const specs = snapshotSource()
+    const disabled = { id: 'glm-5.3', reasoningEfforts: false as const, maxTokens: 45_000 }
+    const narrow = { id: 'glm-5.4', contextWindow: 32_000, compat: { supportsReasoningEffort: false } }
+    const plan = await planSpecFill(family, { models: [disabled, narrow] }, specs)
+    expect(plan.value).toEqual([{ ...disabled, contextWindow: 1_000_000 }, narrow])
+    expect(plan.filled).toEqual([disabled.id])
+    expect(plan.effortFilled).toEqual([])
+
+    const profile = { compat: { supportsReasoningEffort: false } }
+    const scanned = await planCatalogModels(family, profile, ['glm-5.4'], specs)
+    expect(scanned.value[0]).toMatchObject({ id: 'glm-5.4', contextWindow: 1_000_000 })
+    expect(scanned.value[0]).not.toHaveProperty('reasoningEfforts')
+    const filledBare = await planSpecFill(family, { ...profile, models: [{ id: 'glm-5.4' }] }, specs)
+    expect(filledBare.value).toEqual(scanned.value)
   })
 
   it('never changes a user-set context window or output cap to match the source', async () => {

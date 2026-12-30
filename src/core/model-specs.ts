@@ -3,14 +3,14 @@
  *
  * Where a spec comes from, in priority order — a higher layer wins and a lower one never overrides:
  *
- * 1. **The user's own route entry.** Anything they authored (or that pi-ai already describes) is
- *    never touched. That is the same append-only promise the scan itself keeps.
- * 2. **Measured exceptions** (`SPEC_EXCEPTIONS`). A handful of rows where a live probe proved the
- *    community data wrong or incomplete.
+ * 1. **The user's own route entry.** Values they authored are never overwritten. A scan is
+ *    append-only; an explicit fill may add missing capacities and effort mappings.
+ * 2. **Measured effort corrections** (`SPEC_EXCEPTIONS`). A handful of rows where a live probe
+ *    showed the community ladder was wrong or incomplete.
  * 3. **models.dev** (https://models.dev/api.json) — a public, daily-updated catalogue that already
  *    carries the three coding-plan providers, with `reasoning_options.effort` per model. Read online
  *    with a 24h disk cache, and shipped as a snapshot so an offline install still gets specs.
- * 4. Nothing. A model no layer knows stays a bare `{ id }`; specs are never guessed.
+ * 4. A documented fallback for a missing row or field. A model no layer knows stays a bare `{ id }`.
  *
  * Why models.dev and not the bundled pi-ai catalogue: DSH ships pi-ai as a fixed dependency, so we
  * cannot update it, and on 2026-12-09 the installed copy (1.3.0) did not even list `qwen4-max`,
@@ -146,14 +146,10 @@ export function specFromModelsDev(row: unknown): ModelSpec | undefined {
   // Match `type === 'effort'` explicitly (like scripts/update-model-specs.mjs) so non-effort option
   // descriptors (e.g. budget/format) in live models.dev responses are never mistaken for effort tiers.
   const options = m.reasoning === true && Array.isArray(m.reasoning_options) ? m.reasoning_options : []
-  const optionObjects = options.filter(
-    (o): o is { type?: unknown; values?: unknown } => o !== null && typeof o === 'object',
-  )
-  const effortDescriptor =
-    optionObjects.find((o) => o.type === 'effort' && Array.isArray(o.values) && o.values.length > 0)
-    ?? optionObjects.find((o) => o.type === undefined && Array.isArray(o.values) && o.values.length > 0)
-  const effort = effortDescriptor?.values
-  const reasoningEfforts = Array.isArray(effort) ? ladderFromValues(effort) : undefined
+  const reasoningEfforts = options
+    .filter((option) => isRecord(option) && option.type === 'effort' && Array.isArray(option.values))
+    .map((option) => ladderFromValues(option.values))
+    .find((ladder) => ladder !== undefined)
   if (contextWindow === undefined && maxTokens === undefined && input === undefined && reasoningEfforts === undefined) {
     return undefined
   }
@@ -193,8 +189,8 @@ export function parseModelsDev(
  *   25 (xhigh), 40 (max): `xhigh` is a real, distinct step and is added.
  * - **MiniMax `minimal`** — models.dev starts at low. A probe returned HTTP 400 for `none` but a
  *   thinking block for `minimal`, with tokens rising minimal → max (49 → 73 on M4).
- * - **Qwen plan `glm-5.4`** — absent from models.dev's plan provider, but present on the plan and
- *   on QwenCloud; its caps are the same as every other GLM row (1M / 131072, vision).
+ * - **Qwen plan `glm-5.4`** — originally missing from models.dev's plan provider. The older
+ *   QwenCloud spec is a field-level fallback only; it must not replace current plan metadata.
  *
  * NOT exceptions: the API's *accepted* set. Qwen lists up to eight values per model, but accepting
  * a value is not the same as behaving differently for it, so those rows follow models.dev.
@@ -224,15 +220,28 @@ export const MODELS_DEV_MAX_BYTES = 32 * 1024 * 1024
 
 interface CacheEnvelope {
   fetchedAt: number
-  doc: unknown
+  doc: Record<string, unknown>
+  /** Older entries retained when a partial refresh did not include those providers. */
+  fetchedAtByProvider?: Record<string, number>
 }
 
-/** Keep only the providers any plan reads, so the disk cache stays a few KB instead of ~7 MB. */
-function pickProviders(doc: unknown): unknown {
-  if (!isRecord(doc)) return doc
-  const out: Record<string, unknown> = {}
-  for (const providerId of new Set(Object.values(MODELS_DEV_PROVIDER))) {
-    if (Object.hasOwn(doc, providerId)) out[providerId] = doc[providerId]
+const SPEC_GROUP_IDS = Object.keys(MODELS_DEV_PROVIDER) as SpecGroupId[]
+
+interface ProviderTable {
+  raw: unknown
+  models: ReadonlyMap<string, ModelSpec>
+  fetchedAt?: number
+}
+
+function readProviderTables(doc: unknown, fetchedAt?: (providerId: string) => number | undefined): Map<SpecGroupId, ProviderTable> {
+  const out = new Map<SpecGroupId, ProviderTable>()
+  if (!isRecord(doc)) return out
+  for (const group of SPEC_GROUP_IDS) {
+    const provider = MODELS_DEV_PROVIDER[group]
+    const timestamp = fetchedAt?.(provider)
+    if (fetchedAt && timestamp === undefined) continue
+    const models = parseModelsDev(doc, provider)
+    if (models.size > 0) out.set(group, { raw: doc[provider], models, ...(timestamp === undefined ? {} : { fetchedAt: timestamp }) })
   }
   return out
 }
@@ -261,13 +270,23 @@ function hasCoreMetadata(spec: Partial<ModelSpec> | undefined): boolean {
   return spec.contextWindow !== undefined || spec.maxTokens !== undefined || spec.input !== undefined
 }
 
+function resolveSpec(table: ReadonlyMap<string, ModelSpec> | undefined, group: SpecGroupId, id: string): ModelSpec | undefined {
+  const base = table?.get(id)
+  const exception = SPEC_EXCEPTIONS[group]?.[id]
+  if (!base) return hasCoreMetadata(exception) ? { ...exception } : undefined
+  // Core fields in the old Qwen fallback are not measured corrections. Keep the current catalog's
+  // value wherever it has one. Z.ai and MiniMax exceptions are targeted effort corrections.
+  return group === 'qwen-plan' ? { ...exception, ...base } : { ...base, ...exception }
+}
+
 export class ModelsDevSource implements ModelSpecSource {
   private readonly _options: ModelsDevSourceOptions
   private _tables: ReadonlyMap<SpecGroupId, ReadonlyMap<string, ModelSpec>> | undefined
   private _loading: Promise<void> | undefined
   private _lastError: string | undefined
   private _loadedAt: number | undefined
-  private _fromFallback = false
+  private _refreshAt: number | undefined
+  private _providers = new Map<SpecGroupId, ProviderTable>()
 
   constructor(options: ModelsDevSourceOptions = {}) {
     this._options = options
@@ -283,7 +302,8 @@ export class ModelsDevSource implements ModelSpecSource {
     this._tables = undefined
     this._loading = undefined
     this._loadedAt = undefined
-    this._fromFallback = false
+    this._refreshAt = undefined
+    this._providers.clear()
   }
 
   /** True once a table (live, cached or snapshot) is in memory and reads answer synchronously. */
@@ -293,10 +313,9 @@ export class ModelsDevSource implements ModelSpecSource {
 
   private _needsRefresh(): boolean {
     if (!this._tables) return true
-    if (this._options.offline || this._loadedAt === undefined) return false
+    if (this._options.offline || this._loadedAt === undefined || this._refreshAt === undefined) return false
     const now = (this._options.now ?? Date.now)()
-    const ttl = this._fromFallback ? MODELS_DEV_FALLBACK_RETRY_MS : MODELS_DEV_TTL_MS
-    return now - this._loadedAt >= ttl || now < this._loadedAt
+    return now >= this._refreshAt || now < this._loadedAt
   }
 
   /**
@@ -315,11 +334,7 @@ export class ModelsDevSource implements ModelSpecSource {
    */
   specNow(groupId: SpecGroupId, modelId: string): ModelSpec | undefined | 'not-loaded' {
     if (!this._tables) return 'not-loaded'
-    const base = this._tables.get(groupId)?.get(modelId)
-    const ex = SPEC_EXCEPTIONS[groupId]?.[modelId]
-    if (!base && !ex) return undefined
-    if (!base && !hasCoreMetadata(ex)) return undefined
-    return { ...base, ...ex }
+    return resolveSpec(this._tables.get(groupId), groupId, modelId)
   }
 
   async knownIds(groupId: SpecGroupId): Promise<readonly string[]> {
@@ -332,12 +347,7 @@ export class ModelsDevSource implements ModelSpecSource {
   }
 
   async spec(groupId: SpecGroupId, modelId: string): Promise<ModelSpec | undefined> {
-    const table = await this._table(groupId)
-    const base = table.get(modelId)
-    const ex = SPEC_EXCEPTIONS[groupId]?.[modelId]
-    if (!base && !ex) return undefined
-    if (!base && !hasCoreMetadata(ex)) return undefined
-    return { ...base, ...ex }
+    return resolveSpec(await this._table(groupId), groupId, modelId)
   }
 
   private async _table(groupId: SpecGroupId): Promise<ReadonlyMap<string, ModelSpec>> {
@@ -353,44 +363,52 @@ export class ModelsDevSource implements ModelSpecSource {
     await this._loading
   }
 
-  private _build(doc: unknown, fromFallback = false): void {
-    this._tables = new Map<SpecGroupId, ReadonlyMap<string, ModelSpec>>(
-      (Object.keys(MODELS_DEV_PROVIDER) as SpecGroupId[]).map((g) => [g, parseModelsDev(doc, MODELS_DEV_PROVIDER[g])]),
-    )
-    this._loadedAt = (this._options.now ?? Date.now)()
-    this._fromFallback = fromFallback
+  private _build(providers: Map<SpecGroupId, ProviderTable>, snapshot: Map<SpecGroupId, ProviderTable>, at: number): void {
+    this._providers = providers
+    this._loadedAt = at
+    const groups = new Set([...snapshot.keys(), ...providers.keys()])
+    const tables = new Map<SpecGroupId, ReadonlyMap<string, ModelSpec>>()
+    let refreshAt = groups.size === 0 ? at + MODELS_DEV_FALLBACK_RETRY_MS : Infinity
+    for (const group of groups) {
+      const provider = providers.get(group)
+      const table = provider ?? snapshot.get(group)
+      if (table) tables.set(group, table.models)
+      const expiry = provider?.fetchedAt === undefined ? 0 : provider.fetchedAt + MODELS_DEV_TTL_MS
+      refreshAt = Math.min(refreshAt, expiry > at ? expiry : at + MODELS_DEV_FALLBACK_RETRY_MS)
+    }
+    this._tables = tables
+    this._refreshAt = refreshAt
   }
 
   private async _load(): Promise<void> {
     const now = this._options.now ?? Date.now
     const { cachePath } = this._options
-    // 1. A fresh enough disk cache wins: no network at all.
-    if (cachePath) {
-      const cached = await this._readCache(cachePath, now())
-      if (cached) {
-        this._build(cached, false)
-        return
-      }
+    const at = now()
+    const snapshot = readProviderTables(this._options.snapshot)
+    const cached = cachePath ? await this._readCache(cachePath, at) : new Map<SpecGroupId, ProviderTable>()
+    for (const [group, table] of this._providers) {
+      const received = table.fetchedAt
+      if (received !== undefined && received <= at && received > (cached.get(group)?.fetchedAt ?? -Infinity)) cached.set(group, table)
     }
-    // 2. Refresh from models.dev (skipped when offline).
-    if (!this._options.offline) {
-      const doc = await this._fetchDoc()
-      if (doc !== undefined) {
-        this._build(doc, false)
-        // Cache only the three providers we read, not the whole ~7 MB catalogue.
-        if (cachePath) await this._writeCache(cachePath, pickProviders(doc)).catch(() => undefined)
-        return
-      }
+    const expected = new Set([...snapshot.keys(), ...cached.keys()])
+    const fresh = (group: SpecGroupId) => (cached.get(group)?.fetchedAt ?? -Infinity) + MODELS_DEV_TTL_MS > at
+    if (this._options.offline || (expected.size > 0 && [...expected].every(fresh))) {
+      this._build(cached, snapshot, at)
+      return
     }
-    // 3. Fall back to anything we have: a stale disk cache, else the bundled snapshot.
-    if (cachePath) {
-      const stale = await this._readCache(cachePath, undefined)
-      if (stale) {
-        this._build(stale, !this._options.offline)
-        return
-      }
+    // Refresh the providers actually present in the new document. Missing/malformed providers
+    // keep last-known-good disk or memory data, then fall back to the snapshot independently.
+    const doc = await this._fetchDoc()
+    const fetchedAt = now()
+    const live = readProviderTables(doc, () => fetchedAt)
+    if (doc !== undefined) {
+      this._lastError = live.size === 0 ? 'no_usable_providers' : [...expected].some((g) => !live.has(g) && !fresh(g))
+        ? 'partial_providers'
+        : undefined
     }
-    this._build(this._options.snapshot ?? null, !this._options.offline)
+    for (const [group, table] of live) cached.set(group, table)
+    this._build(cached, snapshot, fetchedAt)
+    if (live.size > 0 && cachePath) await this._writeCache(cachePath, cached, fetchedAt).catch(() => undefined)
   }
 
   private async _fetchDoc(): Promise<unknown> {
@@ -431,22 +449,35 @@ export class ModelsDevSource implements ModelSpecSource {
     }
   }
 
-  private async _readCache(cachePath: string, freshBefore: number | undefined): Promise<unknown> {
+  private async _readCache(cachePath: string, now: number): Promise<Map<SpecGroupId, ProviderTable>> {
     try {
       const raw = await readFile(cachePath, 'utf8')
       const parsed: unknown = JSON.parse(raw)
-      if (!isRecord(parsed) || typeof parsed.fetchedAt !== 'number' || !isRecord(parsed.doc)) return undefined
-      if (freshBefore !== undefined && !(parsed.fetchedAt <= freshBefore && parsed.fetchedAt > freshBefore - MODELS_DEV_TTL_MS)) {
-        return undefined
+      if (isRecord(parsed) && typeof parsed.fetchedAt === 'number' && Number.isFinite(parsed.fetchedAt)) {
+        const byProvider = isRecord(parsed.fetchedAtByProvider) ? parsed.fetchedAtByProvider : undefined
+        return readProviderTables(parsed.doc, (id) => {
+          const time = byProvider?.[id] ?? parsed.fetchedAt
+          return typeof time === 'number' && Number.isFinite(time) && time <= now ? time : undefined
+        })
       }
-      return parsed.doc
     } catch {
-      return undefined
+      // A corrupt or missing cache never blocks the live source or bundled snapshot.
     }
+    return new Map()
   }
 
-  private async _writeCache(cachePath: string, doc: unknown): Promise<void> {
-    const envelope: CacheEnvelope = { fetchedAt: (this._options.now ?? Date.now)(), doc }
+  private async _writeCache(cachePath: string, tables: ReadonlyMap<SpecGroupId, ProviderTable>, fetchedAt: number): Promise<void> {
+    const doc: Record<string, unknown> = {}
+    const fetchedAtByProvider: Record<string, number> = {}
+    for (const [group, table] of tables) {
+      if (table.fetchedAt === undefined) continue
+      const id = MODELS_DEV_PROVIDER[group]
+      doc[id] = table.raw
+      if (table.fetchedAt !== fetchedAt) fetchedAtByProvider[id] = table.fetchedAt
+    }
+    const envelope: CacheEnvelope = {
+      fetchedAt, doc, ...(Object.keys(fetchedAtByProvider).length > 0 ? { fetchedAtByProvider } : {}),
+    }
     await writeAtomicText(cachePath, JSON.stringify(envelope))
   }
 }
@@ -462,69 +493,6 @@ export function isBareModelEntry(model: StoredModelLike | undefined): boolean {
 export function lacksEfforts(model: StoredModelLike | undefined): boolean {
   if (!model || typeof model !== 'object') return false
   return model.reasoningEfforts === undefined || model.reasoningEfforts === null
-}
-
-export interface SpecFillResult {
-  models: StoredModelLike[]
-  /** ids that received a full spec. */
-  filled: string[]
-  /** ids that received only an effort ladder (they already carried other metadata). */
-  effortFilled: string[]
-}
-
-/**
- * Apply specs to bare `{ id }` rows: the full spec replaces the row.
- * Rows that already carry any other field are returned by reference, untouched.
- */
-export async function applySpecsToBare(
-  source: ModelSpecSource,
-  groupId: SpecGroupId,
-  models: readonly StoredModelLike[],
-): Promise<SpecFillResult> {
-  const out: StoredModelLike[] = []
-  const filled: string[] = []
-  for (const m of models) {
-    if (!isBareModelEntry(m) || typeof m.id !== 'string') {
-      out.push(m)
-      continue
-    }
-    const spec = await source.spec(groupId, m.id)
-    if (!spec) {
-      out.push(m)
-      continue
-    }
-    filled.push(m.id)
-    out.push(entryFromSpec(m.id, spec))
-  }
-  return { models: out, filled, effortFilled: [] }
-}
-
-/**
- * Add an effort ladder to rows that have metadata but **no** ladder. Only `reasoningEfforts` is
- * added; every other field is the user's and stays byte-identical. A row that already declares a
- * ladder — however sparse — is never touched.
- */
-export async function applyEffortsToUnladdered(
-  source: ModelSpecSource,
-  groupId: SpecGroupId,
-  models: readonly StoredModelLike[],
-): Promise<SpecFillResult> {
-  const out: StoredModelLike[] = []
-  const effortFilled: string[] = []
-  for (const m of models) {
-    if (isBareModelEntry(m) || !lacksEfforts(m) || typeof m.id !== 'string') {
-      out.push(m)
-      continue
-    }
-    const spec = await source.spec(groupId, m.id)
-    if (!spec?.reasoningEfforts) {
-      out.push(m)
-      continue
-    }
-    effortFilled.push(m.id)
-    out.push({ ...m, reasoningEfforts: { ...spec.reasoningEfforts } } as StoredModelLike)
-  }
-  return { models: out, filled: [], effortFilled }
 }
 
 /** Every plan model the source can currently describe. Used by tests and diagnostics. */

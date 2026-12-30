@@ -10,7 +10,7 @@ import {
   classifyRcAvailability,
   OUTPUT_CAPS,
 } from './families.js'
-import type { AvailabilityResult, FamilyDefinition, ModelProbeOutcome, RelayHttpResult } from './families.js'
+import type { AvailabilityResult, FamilyDefinition, ListedRelaySpec, ModelProbeOutcome, RelayHttpResult } from './families.js'
 
 export const LIST_TIMEOUT_MS = 30_000
 export const DEFAULT_PROBE_TIMEOUT_MS = 25_000
@@ -143,6 +143,42 @@ export async function relayRequest(
 export interface ListedModels {
   ids: string[]
   skipped: string[]
+  specs: ReadonlyMap<string, ListedRelaySpec>
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+function readCapacity(...values: readonly unknown[]): number | undefined {
+  for (const value of values) {
+    const capacity = typeof value === 'string' && /^\d{1,16}$/.test(value.trim()) ? Number(value) : value
+    if (typeof capacity === 'number' && Number.isSafeInteger(capacity) && capacity > 0) return capacity
+  }
+  return undefined
+}
+
+/** Capacity names mirror DSH discovery's enriched `/models` fields. Do not infer from names. */
+function readListedSpec(row: Record<string, unknown>): ListedRelaySpec {
+  const limit = record(row.limit)
+  const topProvider = record(row.top_provider)
+  const capabilities = record(row.capabilities)
+  const contextWindow = readCapacity(row.contextWindow, row.context_window, row.context_length, row.max_input_tokens, limit?.context)
+  const maxTokens = readCapacity(row.maxOutputTokens, row.max_output_tokens, row.maxTokens, row.max_tokens, limit?.output, topProvider?.max_completion_tokens)
+  const levels = row.supported_reasoning_efforts ?? row.reasoning_efforts ?? capabilities?.reasoning_effort
+  let reasoningEfforts: ListedRelaySpec['reasoningEfforts']
+  if (levels === false || (Array.isArray(levels) && levels.length === 0)) {
+    reasoningEfforts = false
+  } else if (Array.isArray(levels)) {
+    // Do not translate arbitrary labels or accept a claimed "off" without behavioral evidence.
+    const known = ['low', 'medium', 'high', 'xhigh', 'max'].filter((level) => levels.includes(level))
+    if (known.length > 0) reasoningEfforts = Object.fromEntries(known.map((level) => [level, level]))
+  }
+  return {
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
+  }
 }
 
 /** List chat models offered for `family` by `GET /v1/models`. */
@@ -160,11 +196,28 @@ export async function listModels(
   if (result.status === 0) throw new StarapiError('NETWORK', result.message)
   if (result.status !== 200) throw new StarapiError('UPSTREAM', `model list HTTP ${result.status} ${result.message}`.trim())
 
-  const data = Array.isArray(result.json?.data) ? (result.json.data as Array<{ id?: unknown }>) : []
-  const ids = [...new Set(data.map((row) => row?.id).filter((id): id is string => typeof id === 'string'))]
-  const chat = ids.filter(family.isModel)
-  if (chat.length === 0) throw new StarapiError('NO_MODELS', `the key lists no ${family.id} chat model`)
-  return { ids: chat, skipped: ids.filter((id) => family.isListedNonChat(id)) }
+  const data: readonly unknown[] = Array.isArray(result.json?.data) ? result.json.data : []
+  const specs = new Map<string, ListedRelaySpec>()
+  const skipped = new Set<string>()
+  for (const item of data) {
+    const row = record(item)
+    const id = typeof row?.id === 'string' ? row.id.trim() : ''
+    if (!row || !id || specs.has(id)) continue
+    const output = Array.isArray(row.output_modalities)
+      ? row.output_modalities.filter((modality): modality is string => typeof modality === 'string' && modality.trim().length > 0)
+      : []
+    const eligible = family.isModel(id)
+    if (family.isListedNonChat(id) || (eligible && output.length > 0 && !output.includes('text'))) {
+      skipped.add(id)
+      continue
+    }
+    if (eligible) {
+      specs.set(id, readListedSpec(row))
+      skipped.delete(id)
+    }
+  }
+  if (specs.size === 0) throw new StarapiError('NO_MODELS', `the key lists no ${family.id} chat model`)
+  return { ids: [...specs.keys()], skipped: [...skipped], specs }
 }
 
 function asker(
@@ -209,17 +262,18 @@ function asker(
 
 /**
  * Classify an output-cap probe into tri-state:
- * - `true`:  HTTP 200 (accepted)
- * - `undefined`: probe could not be sent (`budget` exhausted, `aborted`, or `status === 0` network drop)
- *   — inconclusive, so `largestCap` must abort rather than lock in a smaller cap as `verified: true`
- * - `false`: upstream HTTP rejection after `asker` retry (including StarAPI's HTTP 503
+ * - `true`: provider returned a model response (accepted)
+ * - `undefined`: result could not establish the cap (outage, rate limit, network, cancellation,
+ *   malformed response, etc.); must not lock in a smaller cap as verified
+ * - `false`: explicit cap rejection (including StarAPI's HTTP 503
  *   `gateway_failover_exhausted` when no pool upstream supports `max_tokens: 128_000`, which
  *   `largestCap` double-checks by re-probing `prev` once a smaller cap returns HTTP 200)
  */
 function classifyCapProbe(result: RelayHttpResult): boolean | undefined {
-  if (result.status === 200) return true
-  if (result.status === 0) return undefined
-  return false
+  if (result.status === 200) return typeof result.json?.id === 'string' && !result.json.error ? true : undefined
+  if (result.status === 503 && result.errorType === 'gateway_failover_exhausted') return false
+  if ((result.status === 400 || result.status === 422) && /\bmax[_ ](?:output[_ ])?tokens\b/i.test(result.message)) return false
+  return undefined
 }
 
 async function largestCap(accepts: (cap: number) => Promise<boolean | undefined>): Promise<number | undefined> {

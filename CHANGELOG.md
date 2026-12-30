@@ -2,6 +2,23 @@
 
 All notable changes to `@alvinlui-hk/dsh-starapi` (3rdPartyProvider for DSH) are recorded here.
 
+## 2.6.3 — 2026-12-30
+
+- **Grok quota:** keep reporting the available plan, reset time, product usage, and prepaid balance when xAI does not return an overall quota. Mark the total as unavailable instead of reporting an upstream error or displaying a guessed percentage. Genuine billing errors and OAuth rejection still report errors.
+
+## 2.6.2 — 2026-12-30 (local build)
+
+- **Grok catalog:** recognize advertised chat models even when pricing is absent, use per-model detail for context and capability updates, and distinguish explicit reasoning changes from missing metadata. No model IDs are added outside the signed-in xAI catalog. Explain the catalog scope and list the last sync's skipped entries on the provider card.
+- **Coding Plans:** use the original expiry time of each provider's `models.dev` table, retain a cached or bundled table if another provider's data is incomplete, and fill only missing model fields on request. Qwen's verified dedicated plan endpoints can expose new IDs without a plugin update. Generic Z.ai and MiniMax listings still require plan eligibility. A failed settings write no longer makes a discovered ID look installed.
+- **StarAPI / RC relays:** read explicit context, output limits, and thinking tiers from the model list when present. A partial rescan keeps earlier confirmed observations on the same route; an HTTP 200 without an effort echo is not new proof that the requested tier works.
+- **Antigravity:** use larger effective context for known models only after the supported ACP version and launch configuration are confirmed; keep the conservative ceiling for older runtimes. Prefer exact ACP thinking selectors over fallback menus and prevent stale account/CLI discovery from replacing a newer refresh.
+- **Settings:** distinguish reloading the picker from scanning a provider again. Show unconfirmed capabilities as such instead of displaying a blanket 1M Claude context or labelling unknown Grok effort as fixed.
+
+## 2.6.1 — 2026-12-30 (local build)
+
+- **DSH compatibility:** build and test against the `0.4.0-rc.2` SDK. Retain the existing `engines.dsh` range, older remote service key fallback, plugin ID and settings.
+- **Grok reconnect:** offer a new device sign-in even when a previous credential is still stored. Distinguish rejected grants from temporary refresh failures, keep the previous grant until a new authorization commits, and drop stale subscription quota when sign-in is required.
+
 ## 2.6.0 — 2026-12-28
 
 - **Antigravity session reuse:** serialize single plain-text blocks in the existing canonical key order, compare equivalent text directly, and stop collecting the cold-start prefix once it is complete. Extended blocks and tool records retain their original checks. No change to persisted fingerprints or route versions.

@@ -37,8 +37,10 @@ import {
 import {
   formatBalance,
   formatErrorText,
+  formatGrokProductUsage,
   formatShortTime,
   formatTokens,
+  grokQuotaRemaining,
   useClientTranslator,
 } from './i18n.js'
 import type { ClientLocaleServiceLike } from './i18n.js'
@@ -486,21 +488,20 @@ export function ThirdPartyUsagePill({
   }
 
   const isSubscription = gateway === 'xai'
-  const rawSub = isSubscription ? (activeData?.subscription ?? null) : null
-  const sub = rawSub && typeof rawSub.percent === 'number' && Number.isFinite(rawSub.percent) ? rawSub : null
-  const subProducts = sub && Array.isArray(sub.products) ? sub.products : []
+  const sub = isSubscription ? (activeData?.subscription ?? null) : null
+  const products = formatGrokProductUsage(sub?.products)
   const relayName = isSubscription ? (sub?.plan || 'Grok') : activeMeta.relayLabel
   const failed = activeData?.status === 'error' && (isSubscription ? !sub : activeData.balance === null)
   const stale = !isSubscription && activeData?.status === 'ok' && activeData.error !== undefined
   // Grok reports `percent` as USED; the v1.x kit uses REMAINING semantics for percent/tone.
-  const subRemaining = sub ? Math.min(100, Math.max(0, Math.round(100 - sub.percent))) : undefined
+  const subRemaining = grokQuotaRemaining(sub?.percent)
 
   const valueText = failed
     ? t(activeData.error?.code === 'USAGE_FORBIDDEN' ? 'usage.forbidden' : 'usage.failed')
     : !activeData
       ? t('usage.loading')
       : isSubscription
-        ? sub
+        ? subRemaining !== undefined
           ? `${subRemaining}%`
           : t('usage.unknown')
         : activeData.balance !== null
@@ -512,7 +513,7 @@ export function ThirdPartyUsagePill({
       ? 'idle'
       : failed
         ? 'error'
-        : sub
+        : subRemaining !== undefined
           ? resolveQuotaTone(subRemaining)
           : 'default'
     : stale ? 'warn' : resolveBalanceTone(activeData)
@@ -534,11 +535,11 @@ export function ThirdPartyUsagePill({
           <span style={PILL_VALUE_STYLE}>{valueText}</span>
         </>
       }
-      percent={isSubscription && sub ? subRemaining : null}
+      percent={subRemaining ?? null}
       ariaLabel={ariaSummary}
       title={t('usage.popoverTitle', { relay: activeMeta.relayLabel })}
       tone={tone}
-      miniBars={isSubscription && sub ? [{ percent: subRemaining, tone, label: `${periodLabel} ${subRemaining}%` }] : undefined}
+      miniBars={subRemaining !== undefined ? [{ percent: subRemaining, tone, label: `${periodLabel} ${subRemaining}%` }] : undefined}
       onRefresh={() => { void loadRef.current?.(true) }}
       refreshing={refreshing}
       refreshLabel={t('usage.refresh')}
@@ -560,21 +561,20 @@ export function ThirdPartyUsagePill({
         {isSubscription ? (
           sub ? (
             <>
-              <KeyValueRow label={t('grok.usage.plan')} value={sub.plan} />
-              <div style={{ display: 'grid', gap: '4px' }}>
-                <KeyValueRow label={periodLabel} value={`${subRemaining}%`} />
-                <QuotaProgressBar percent={subRemaining} tone={tone} label={`${periodLabel} ${subRemaining}%`} />
-              </div>
+              {sub.plan ? <KeyValueRow label={t('grok.usage.plan')} value={sub.plan} /> : null}
+              {subRemaining === undefined ? (
+                <div style={DESC_STYLE}>{t('grok.usage.quotaUnavailable')}</div>
+              ) : (
+                <div style={{ display: 'grid', gap: '4px' }}>
+                  <KeyValueRow label={periodLabel} value={`${subRemaining}%`} />
+                  <QuotaProgressBar percent={subRemaining} tone={tone} label={`${periodLabel} ${subRemaining}%`} />
+                </div>
+              )}
               {sub.resetAt ? (
                 <KeyValueRow label={t('grok.usage.resetAt')} value={formatShortTime(sub.resetAt)} />
               ) : null}
-              {subProducts.length > 0 ? (
-                <KeyValueRow
-                  label={t('grok.usage.products')}
-                  value={subProducts
-                    .map((p) => `${p.product} ${Math.min(100, Math.max(0, Math.round(100 - p.percent)))}%`)
-                    .join(' · ')}
-                />
+              {products ? (
+                <KeyValueRow label={t('grok.usage.products')} value={products} />
               ) : null}
               {sub.prepaidBalance !== undefined ? (
                 <KeyValueRow

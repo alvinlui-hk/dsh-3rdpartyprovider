@@ -299,6 +299,9 @@ function usageKey(gateway: GatewayId, group?: GroupId): string {
 /** Only a host-confirmed match can carry a relay balance across failures. */
 export function mergeUsageSnapshot(prev: UsageSnapshot | null, next: UsageSnapshot): UsageSnapshot {
   if (next.status === 'ok') return next
+  if (next.gateway === 'xai' && (next.error?.code === 'GROK_SIGN_IN_REQUIRED' || next.error?.code === 'NO_KEY')) {
+    return next
+  }
   if (isRelay(next.gateway) && (
     !next.scopeId || prev?.scopeId !== next.scopeId || prev.group !== next.group
     || !next.error || ['NO_KEY', 'KEY_INVALID', 'USAGE_SCOPE_CHANGED'].includes(next.error.code)

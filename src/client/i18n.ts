@@ -4,6 +4,7 @@
  */
 import React from 'react'
 import { decodeCodedError, PACKAGE_NAME } from '../shared/rpc-contract.js'
+import type { GrokProductUsageView } from '../shared/rpc-contract.js'
 
 export const CLIENT_LOCALE_NS = PACKAGE_NAME
 
@@ -80,7 +81,7 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'catalog.unsupportedHint': '有 {count} 個已設定模型唔喺你個計劃官方支援清單內：{ids}。佢哋唔會扣計劃額度，可能改用按量計費或者直接失敗。',
   'catalog.prune': '清理 {count} 個計劃外模型',
   'catalog.fillSpecs': '補齊 {count} 個模型嘅規格',
-  'catalog.fillSpecsHint': '有 {count} 個模型得 ID 冇規格（上下文、輸出上限、思考級別）。㩒上面嘅掣會填入官方文件核實咗嘅數值；你已經調校過嘅 entry 唔會被觸碰。',
+  'catalog.fillSpecsHint': '有 {count} 個模型可以補齊上下文、輸出上限或思考級別。只會按目錄補返未填嘅欄位，唔會改你已設定嘅值。',
   'catalog.pruneConfirm': '會移除以下 {count} 個唔屬於你訂閱計劃嘅模型：\n\n{ids}\n\n其餘模型同所有設定（Key、思考級別、compat）完全不動。確定？',
   'group.intro.claude': '貼上 StarAPI Claude 分組嘅 API Key，自動偵測可用 Claude 模型並開啟 adaptive thinking。Key 只會存入本機憑證庫。',
   'group.intro.codex': '貼上 StarAPI Codex 分組嘅 API Key，自動偵測可用 GPT 模型同真實思考級別（StarAPI 將 "none" 當 medium 跑，故唔提供「關」）。Key 只會存入本機憑證庫。',
@@ -144,13 +145,14 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'effort.xhigh': '極高',
   'effort.max': '最高',
 
-  'models.hint': '點擊開關即時同步至 DSH 模型選擇器（唔使手動儲存）。上下文與最大輸出已按實測或 pi-ai 目錄寫入。',
+  'models.hint': '開關會即時更新 DSH 模型選擇器。「重新讀取清單」會刷新 Antigravity；要重掃中轉、Grok 或 Coding Plan，請去相應供應商卡片。規格以供應商資料、實測或目錄為準。',
+  'models.unknown': '未確認',
   'models.searchPlaceholder': '搜尋模型名稱、供應商或思考級別…',
   'models.refresh': '重新讀取清單',
   'models.refreshing': '讀取緊…',
   'models.selectAll': '全部顯示',
   'models.selectNone': '全部隱藏',
-  'models.empty': '仲未連接任何第三方供應商；請先喺「供應商與 Key」分頁貼上 Key 並連接。',
+  'models.empty': '仲未連接任何第三方供應商；請先喺「供應商與 Key」或 Antigravity 分頁連接。',
   'models.noMatch': '搵唔到符合條件嘅模型。',
   'models.clearSearch': '清除搜尋',
   'models.allHiddenWarn': '所有已偵測模型都設為隱藏，模型選擇器暫時唔會顯示呢啲供應商。',
@@ -247,7 +249,7 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'err.HOST': '連唔到插件後台服務，請重新整理頁面或確認插件已啟用。',
   'err.UNAUTHORIZED': '未登入或者頁面來源被拒絕（HTTP {detail}）。重新整理頁面；如果仍然失敗，請重開 DeepSeek Harness。',
   'err.GROK_SIGN_IN_REQUIRED': '尚未登入 xAI 或訂閱憑證已過期，請重新登入 SuperGrok / X Premium。',
-  'err.GROK_TOKEN_REFRESH_FAILED': 'xAI OAuth 憑證自動續期失敗（{detail}），請重新登入。',
+  'err.GROK_TOKEN_REFRESH_FAILED': 'xAI OAuth 憑證自動續期失敗（{detail}），請稍後再試。',
   'err.GROK_AUTH_UNAVAILABLE': '目前 DSH profile 未載入 authorization 服務，無法啟動 xAI OAuth 登入。',
   'err.CATALOG_UNSAFE': '呢個路由有 modelOverrides 或者非陣列 models，掃描已停止，冇改任何嘢。請先喺 DSH 模型設定檢查。',
   'err.CATALOG_PROTECTED': '呢個係 DSH 內置供應商，唔可以喺呢度移除；請喺 DSH「設定 → 模型」處理。',
@@ -255,12 +257,17 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
 
   'grok.badge.signedIn': '已登入',
   'grok.badge.notSignedIn': '未登入',
+  'grok.badge.signInRequired': '需要重新登入',
   'grok.badge.pending': '等待驗證',
   'grok.badge.failed': '登入失敗',
   'grok.action.signIn': '登入 SuperGrok / X Premium',
+  'grok.action.signInAgain': '重新登入 SuperGrok / X Premium',
   'grok.action.cancelSignIn': '取消登入',
   'grok.action.syncModels': '同步實時模型',
   'grok.action.resyncModels': '重新同步模型',
+  'grok.catalogEmpty': '今次 xAI 清單冇返回可同步嘅聊天模型；上次已同步嘅清單會保留。',
+  'grok.catalogScope': '只同步目前 xAI 登入可見嘅聊天模型；Grok 網頁或 App 顯示嘅模型未必同時開放畀呢個介面。',
+  'grok.catalogLastScan': '上次同步：{count} 個聊天模型，略過 {skipped} 個項目',
   'grok.action.openPage': '打開 xAI 驗證頁',
   'grok.action.copyCode': '複製代碼',
   'grok.action.copied': '已複製',
@@ -268,6 +275,10 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'grok.action.signOutConfirm': '確定退出？再㩒一次',
   'grok.action.forgetOauth': '同時退出 xAI 登入',
   'grok.starting': '向 xAI 申請緊登入驗證碼…',
+  'grok.externalSignIn': '另一個 DSH 介面正進行 xAI 登入；請返去嗰度完成或取消。',
+  'grok.reauthRequired': '現有 xAI 登入已無法使用。重新登入就可以恢復連接，唔使移除模型或設定。',
+  'grok.signInCancelled': '已取消登入，可以再試。',
+  'grok.signInFailed': '未能完成 xAI 登入，請再試。',
   'grok.deviceHint': '喺打開嘅 xAI 頁面輸入下面嘅一次性驗證碼，完成後呢度會自動更新並同步模型：',
   'grok.signedInNotSynced': '已登入 xAI，但模型清單仲未寫入；㩒「同步實時模型」即可加入模型選擇器。',
   'grok.authUnavailable': '目前 DSH 環境未啟用 authorization 服務，暫時無法發起設備碼登入。',
@@ -275,10 +286,11 @@ export const CLIENT_LOCALE_ZH: Record<string, string> = {
   'grok.usage.weekly': '本週剩餘額度',
   'grok.usage.monthly': '本月剩餘額度',
   'grok.usage.quota': '剩餘額度',
+  'grok.usage.quotaUnavailable': 'xAI 未提供整體額度',
   'grok.usage.plan': '訂閱方案',
   'grok.usage.resetAt': '重置時間',
   'grok.usage.resetInline': '重置於 {time}',
-  'grok.usage.products': '分項剩餘',
+  'grok.usage.products': '分項用量',
   'grok.usage.prepaid': '預付餘額',
   'grok.usage.prepaidInline': '預付餘額 {balance}',
 
@@ -450,7 +462,7 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'catalog.unsupportedHint': '{count} configured model(s) are not on your plan’s official support list: {ids}. They do not draw on plan quota and may bill pay-as-you-go or simply fail.',
   'catalog.prune': 'Remove {count} off-plan model(s)',
   'catalog.fillSpecs': 'Fill specs for {count} model(s)',
-  'catalog.fillSpecsHint': '{count} model(s) have an ID but no specs (context, output cap, thinking levels). The button fills in values verified against vendor documentation; entries you have already tuned are never touched.',
+  'catalog.fillSpecsHint': '{count} model(s) can be filled with missing context, output limits, or thinking levels from the model catalog. Existing values are kept.',
   'catalog.pruneConfirm': 'This removes {count} model(s) that your subscription plan does not include:\n\n{ids}\n\nEvery other model and all settings (key, thinking levels, compat) stay untouched. Continue?',
   'group.intro.claude': 'Paste your StarAPI Claude group API key to auto-detect callable Claude models with adaptive thinking enabled. Keys stay in the local credential store.',
   'group.intro.codex': 'Paste your StarAPI Codex group API key to auto-detect callable GPT models and verified thinking levels ("none" runs as medium on StarAPI, so Off is omitted).',
@@ -514,7 +526,8 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'effort.xhigh': 'Xhigh',
   'effort.max': 'Max',
 
-  'models.hint': 'Toggles sync immediately to the DSH model picker (no manual save needed). Context and max output reflect probed or pi-ai catalog values.',
+  'models.hint': 'Toggles update the DSH model picker immediately. Reload catalog also refreshes Antigravity; to rescan relays, Grok, or Coding Plans, use the provider card. Capabilities come from provider data, probes, or the model catalog.',
+  'models.unknown': 'Unconfirmed',
   'models.searchPlaceholder': 'Search model ID, provider, or thinking level…',
   'models.refresh': 'Reload catalog',
   'models.refreshing': 'Loading…',
@@ -617,7 +630,7 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'err.HOST': 'Plugin host service is not reachable. Reload the page or verify the plugin is enabled.',
   'err.UNAUTHORIZED': 'Not signed in, or this page was rejected (HTTP {detail}). Reload the page; if it persists, restart DeepSeek Harness.',
   'err.GROK_SIGN_IN_REQUIRED': 'Not signed in to xAI or your subscription session expired. Sign in again.',
-  'err.GROK_TOKEN_REFRESH_FAILED': 'Failed to refresh xAI OAuth token ({detail}). Please sign in again.',
+  'err.GROK_TOKEN_REFRESH_FAILED': 'Failed to refresh the xAI OAuth token ({detail}). Try again later.',
   'err.GROK_AUTH_UNAVAILABLE': 'DSH authorization service is not loaded in this profile.',
   'err.CATALOG_UNSAFE': 'This route has modelOverrides or a non-array models value. The scan stopped and changed nothing; review it in DSH Models settings.',
   'err.CATALOG_PROTECTED': 'This is a built-in DSH provider and cannot be removed here; manage it in DSH Settings → Models.',
@@ -625,12 +638,17 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
 
   'grok.badge.signedIn': 'Signed in',
   'grok.badge.notSignedIn': 'Not signed in',
+  'grok.badge.signInRequired': 'Sign-in required',
   'grok.badge.pending': 'Waiting for sign-in',
   'grok.badge.failed': 'Sign-in failed',
   'grok.action.signIn': 'Sign in with SuperGrok / X Premium',
+  'grok.action.signInAgain': 'Sign in again with SuperGrok / X Premium',
   'grok.action.cancelSignIn': 'Cancel sign-in',
   'grok.action.syncModels': 'Sync live models',
   'grok.action.resyncModels': 'Re-sync models',
+  'grok.catalogEmpty': 'xAI returned no chat models that could be synced. Any previously synced models are kept.',
+  'grok.catalogScope': 'Only chat models listed for your current xAI sign-in are synced. Models in the Grok web or mobile app may not be available through this interface.',
+  'grok.catalogLastScan': 'Last sync: {count} chat models, {skipped} entries skipped',
   'grok.action.openPage': 'Open xAI sign-in page',
   'grok.action.copyCode': 'Copy code',
   'grok.action.copied': 'Copied',
@@ -638,6 +656,10 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'grok.action.signOutConfirm': 'Confirm sign-out',
   'grok.action.forgetOauth': 'Also sign out of xAI',
   'grok.starting': 'Requesting a sign-in code from xAI…',
+  'grok.externalSignIn': 'Another DSH surface is signing in to xAI. Return there to finish or cancel it.',
+  'grok.reauthRequired': 'Your xAI sign-in is no longer usable. Sign in again to reconnect without removing your models or settings.',
+  'grok.signInCancelled': 'Sign-in cancelled. You can try again.',
+  'grok.signInFailed': 'Could not complete xAI sign-in. Try again.',
   'grok.deviceHint': 'Enter the one-time code below on the xAI verification page; this card will update and sync models automatically:',
   'grok.signedInNotSynced': 'Signed in to xAI, but models are not synced yet. Click "Sync live models" to add them to the model picker.',
   'grok.authUnavailable': 'The DSH authorization service is unavailable in this profile, so device-code sign-in cannot be started.',
@@ -645,10 +667,11 @@ export const CLIENT_LOCALE_EN: Record<string, string> = {
   'grok.usage.weekly': 'Weekly quota remaining',
   'grok.usage.monthly': 'Monthly quota remaining',
   'grok.usage.quota': 'Quota remaining',
+  'grok.usage.quotaUnavailable': 'xAI did not report overall quota',
   'grok.usage.plan': 'Plan',
   'grok.usage.resetAt': 'Resets at',
   'grok.usage.resetInline': 'Resets {time}',
-  'grok.usage.products': 'Remaining breakdown',
+  'grok.usage.products': 'Reported usage by product',
   'grok.usage.prepaid': 'Prepaid balance',
   'grok.usage.prepaidInline': 'Prepaid {balance}',
 
@@ -834,6 +857,24 @@ export function formatBalance(balance: number | null | undefined, unit: string |
     return `$${rounded}`
   }
   return unit ? `${rounded} ${unit}` : rounded
+}
+
+/** Grok reports percentage used; quota components display percentage remaining. */
+export function grokQuotaRemaining(used: unknown): number | undefined {
+  if (typeof used !== 'number' || !Number.isFinite(used)) return undefined
+  return Math.min(100, Math.max(0, Math.round(100 - used)))
+}
+
+/** The reported breakdown is not a collection of independent quota pools. */
+export function formatGrokProductUsage(products: readonly GrokProductUsageView[] | undefined): string {
+  if (!Array.isArray(products)) return ''
+  return products.flatMap((row) => {
+    const product = typeof row?.product === 'string' ? row.product.trim() : ''
+    const percent = row?.percent
+    return product && typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100
+      ? [`${product} ${Math.round(percent)}%`]
+      : []
+  }).join(' · ')
 }
 
 /** Format per-1M-token USD price (`$2`, `$0.20`, `$0.05`). */

@@ -272,6 +272,7 @@ export class AntigravityHostController {
       cacheDir: this._cacheDir,
       readHiddenModels: () => extractAgyHiddenModelIds(this._readHiddenModels()),
       canReadImages: () => this._attachmentStore !== undefined,
+      hasExtendedContext: () => this._runtime?.extendedContext === true,
       loadCliModels: async () => {
         const cliPath = this.findCli()
         if (!cliPath || !this._cliRun || !this._accounts) return []
@@ -502,6 +503,7 @@ export class AntigravityHostController {
       resolveAccount: () => accounts.active(),
       isLinkBusy: (link) => this._adapter?.isLinkBusy(link) ?? false,
       resolveOtelConfig: () => this._adapter?.ensureOtelConfig() ?? Promise.resolve(undefined),
+      onContextPolicyChanged: () => this.notifyCatalogChanged(),
       disableIsolatedCliSettings: this._cacheDir === undefined,
       log: this._log,
     })
@@ -727,7 +729,8 @@ export class AntigravityHostController {
     this._lastIdleRecycleMs = nextIdleMs
 
     if (cliChanged) {
-      this._catalog.clearCliModels()
+      this._catalog.resetForAccountChange()
+      void this._runtime?.retireIfBinaryChanged().catch(() => undefined)
     }
     if (hiddenChanged || cliChanged) {
       this.notifyCatalogChanged()
@@ -1204,7 +1207,7 @@ export class AntigravityHostController {
     if (req.effort !== undefined && !declaredEfforts.includes(req.effort)) {
       throw new StarapiError('UNKNOWN_EFFORT', 'that model does not offer this thinking level')
     }
-    const effectiveEffort = req.effort ?? (declaredEfforts.length > 0 ? defaultEffort ?? declaredEfforts[0] : undefined)
+    const effectiveEffort = req.effort ?? defaultEffort
 
     const started = Date.now()
     let text = ''

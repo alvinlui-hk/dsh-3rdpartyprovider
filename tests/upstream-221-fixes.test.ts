@@ -68,7 +68,7 @@ function createLockedCredentials(initial: HostCredentialGrantRecord | undefined)
         if (key !== GROK_CREDENTIAL_KEY) return undefined
         modifyCalls += 1
         const run = tail.then(async () => {
-          record = await updater(record)
+          record = (await updater(record)) ?? record
           return record
         })
         tail = run.catch(() => undefined)

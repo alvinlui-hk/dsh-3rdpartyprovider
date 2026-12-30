@@ -829,6 +829,8 @@ export function launchAcpAgent(
     homeDir?: string
     /** 隔离账号开启文件凭据隔离，防止静默退回 OS 钥匙串。 */
     forceFileTokenStorage?: boolean
+    /** 仅由管理 `agy acp` 的运行时设置，不影响模型、额度或登录 CLI。 */
+    autoCompactOverride?: string
     signal?: AbortSignal
   },
 ): SubprocessHandle {
@@ -840,15 +842,18 @@ export function launchAcpAgent(
   return subprocess.spawn({
     argv: [executable, ...(options.extraArgs ?? [])],
     cwd,
-    env: officialAgentEnv({
-      binaryDir,
-      tmpDir: options.tmpDir,
-      proxy: options.proxy,
-      ...(options.otel ? { otel: options.otel } : {}),
-      disableAutoUpdate: true,
-      ...(options.homeDir ? { homeDir: options.homeDir } : {}),
-      ...(options.forceFileTokenStorage ? { forceFileTokenStorage: true } : {}),
-    }),
+    env: {
+      ...officialAgentEnv({
+        binaryDir,
+        tmpDir: options.tmpDir,
+        proxy: options.proxy,
+        ...(options.otel ? { otel: options.otel } : {}),
+        disableAutoUpdate: true,
+        ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+        ...(options.forceFileTokenStorage ? { forceFileTokenStorage: true } : {}),
+      }),
+      ...(options.autoCompactOverride !== undefined ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompactOverride } : {}),
+    },
     stdio: { stdin: 'pipe', stdout: 'pipe', stderr: { maxBytes: 64 * 1024 } },
     graceMs: 5_000,
     signal: options.signal,

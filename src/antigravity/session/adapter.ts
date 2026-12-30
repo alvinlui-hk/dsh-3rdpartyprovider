@@ -52,7 +52,7 @@ import type { AgentLink, AgentLinkHandlers } from '../protocol/agent-link.js'
 import { BRIDGE_MCP_SERVER_NAME, McpToolBridge } from '../bridge/mcp-bridge.js'
 import type { BridgeToolResult, OtelBridgeConfig, OtelUsageSample } from '../bridge/mcp-bridge.js'
 import { PROVIDER_ID } from '../shared/rpc-contract.js'
-import { agyLlmError, throwIfAborted, withAbort } from '../runtime/abort.js'
+import { AGY_ABORTED_CODE, agyLlmError, throwIfAborted, withAbort } from '../runtime/abort.js'
 import type { CatalogStore } from './catalog-store.js'
 import { AGY_ROUTING_ERROR, applySessionSelection, enforceDefaultAgentMode, findModelSelector, selectionNeedsUpdate } from './model-router.js'
 import { SessionCoordinator } from './session-coordinator.js'
@@ -317,12 +317,13 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     if (this.#disposed) throw agyLlmError('Antigravity ACP adapter 已卸载', 'AGY_LINK_CLOSED')
     throwIfAborted(signal)
     const account = this.#options.resolveAccount?.()
-    const accountKey = `${account?.id ?? ''}:${account?.revision ?? 0}`
+    const epoch = this.#catalog.discoveryEpoch
+    const accountKey = JSON.stringify([account?.id, account?.revision, epoch])
     let inflight = this.#discoverInflight?.accountKey === accountKey ? this.#discoverInflight : undefined
     if (!inflight) {
       const abort = new AbortController()
       let entry!: InflightDiscovery
-      const promise = this.#runDiscoverModels(account, abort.signal).finally(() => {
+      const promise = this.#runDiscoverModels(account, epoch, abort.signal).finally(() => {
         if (this.#discoverInflight === entry) this.#discoverInflight = undefined
       })
       // 防止所有调用方提前取消后底层 promise 产生 unhandledRejection。
@@ -344,23 +345,32 @@ export class AntigravityAcpAdapter extends LlmAdapter {
 
   async #runDiscoverModels(
     account: AdapterAccountRef | undefined,
+    epoch: number,
     signal: AbortSignal,
   ): Promise<readonly LlmModelInfo[]> {
     if (this.#disposed) throw agyLlmError('Antigravity ACP adapter 已卸载', 'AGY_LINK_CLOSED')
     this.#clearIdleTimer()
     const link = await this.#options.getLink(this.#handlers, signal)
-    this.#observeLink(link)
     this.#retainLinkStream(link)
     try {
-      throwIfAborted(signal)
-      if (this.#disposed) throw agyLlmError('Antigravity ACP adapter 已卸载', 'AGY_LINK_CLOSED')
+      const assertCurrentDiscovery = () => {
+        throwIfAborted(signal)
+        if (this.#disposed) throw agyLlmError('Antigravity ACP adapter 已卸载', 'AGY_LINK_CLOSED')
+        const latest = this.#options.resolveAccount?.()
+        if (epoch !== this.#catalog.discoveryEpoch || latest?.id !== account?.id || latest?.revision !== account?.revision) {
+          throw agyLlmError('Antigravity ACP 模型探测期间账号或 CLI 已变更', AGY_ABORTED_CODE)
+        }
+      }
+      assertCurrentDiscovery()
+      this.#observeLink(link)
       const session = await link.newSession({
         cwd: this.#resolveSessionCwd(),
         mcpServers: [],
         _meta: { disableBuiltInTools: true },
       }, { signal })
-      this.#observeSessionTier(session._meta, account)
       try {
+        assertCurrentDiscovery()
+        this.#observeSessionTier(session._meta, account)
         // 探针会话只为读模型清单：它的 currentValue 是 agent 自己的默认档位，
         // 不是用户的思考强度选择，绝不能写进 defaultEffort。
         this.#catalog.observeConfigOptions(session.configOptions, { authoritative: false })

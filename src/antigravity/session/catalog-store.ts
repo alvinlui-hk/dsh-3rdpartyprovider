@@ -4,8 +4,7 @@
  * 职责：
  * - 只观测，不自造：模型来自 ACP `session/new` / `config_option_update` 观测（或同版本磁盘缓存）
  *   与官方只读 `agy models` 清单并集；
- * - 按模型维度隔离 `thought_level` 档位元数据（并集官方 CLI 家族档位，避免 Hydrogen/Neon 的
- *   `xhigh` 串台到 Carbon/Claude 或被其它模型冲掉）；
+ * - 按模型维度隔离 `thought_level` 档位元数据；精确 ACP 选择器优先于目录标注；
  * - 统一管理实测上下文窗口容量与图像输入能力；
  * - 统一应用 `hiddenModels` 过滤，对设置页提供未过滤的完整行。
  */
@@ -64,6 +63,8 @@ export interface CatalogStoreOptions {
   readHiddenModels?: () => readonly string[] | undefined
   canReadImages?: () => boolean
   loadCliModels?: (force?: boolean) => Promise<readonly CliModelEntry[]>
+  /** True only for a live managed ACP link with the verified override and version. */
+  hasExtendedContext?: () => boolean
   onCatalogChanged?: () => void
   log?: { info?(message: string): void; warn(message: string, error?: unknown): void }
 }
@@ -83,6 +84,23 @@ const TIER_LABELS: Record<string, string> = {
  * 同时 `catalog.json` 仍保留上游原始观测值）。
  */
 export const AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW = 512_000
+
+function extendedContextLimitFor(modelId: string): number | undefined {
+  // Upstream v3.0.3's exact policy; these are effective input limits, not nominal capacity.
+  // Unknown IDs (including gateway aliases) keep the conservative legacy policy.
+  switch (modelId) {
+    case 'gemini-pro-orchestrator-argon': return 983_040
+    case 'claude-opus-5-5':
+    case 'claude-sonnet-5-5': return 872_000
+    case 'gemini-4-neon':
+    case 'gemini-4-carbon':
+    case 'gemini-4-hydrogen':
+    case 'gemini-helium':
+    case 'gemini-pro-orchestrator':
+    case 'gemini-pro-orchestrator-neon': return 786_432
+    default: return undefined
+  }
+}
 
 const DEFAULT_GEMINI_CONTEXT_WINDOW = AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW
 const DEFAULT_CLAUDE_CONTEXT_WINDOW = 200_000
@@ -131,17 +149,20 @@ function serializeThoughtLevel(selector: ThoughtLevelSelector): CachedThoughtLev
 export class CatalogStore {
   #acpModels = new Map<string, CatalogModelEntry>()
   #acpFamilyTiers = new Map<string, readonly string[]>()
+  #liveAcpTierIds = new Set<string>()
   #cliModels = new Map<string, CatalogModelEntry>()
   #cliFamilyTiers = new Map<string, readonly string[]>()
   #contextWindows = new Map<string, number>()
   #thoughtLevel: ThoughtLevelSelector | undefined
   #modelThoughtLevels = new Map<string, ThoughtLevelSelector>()
+  #liveThoughtIds = new Set<string>()
   #imageSupported: boolean | undefined
   #cacheLoaded = false
   #hasDiskCache = false
   #initialCliUnionDone = false
   #cacheLoading: Promise<void> | undefined
   #cliRefreshing: Promise<void> | undefined
+  #cliRefreshForced = false
   #cliEpoch = 0
   /** 检测到 ACP 模型目录收缩或磁盘缓存疑似残缺时置位，促使 `listAllModels` 触发 CLI 补齐。 */
   #catalogShrinkDetected = false
@@ -166,9 +187,15 @@ export class CatalogStore {
     return this.#catalogShrinkDetected
   }
 
+  /** Invalidate any late or shared model probe from the previous account/binary. */
+  get discoveryEpoch(): number {
+    return this.#cliEpoch
+  }
+
   clearCliModels(): void {
     this.#cliEpoch += 1
     this.#cliRefreshing = undefined
+    this.#cliRefreshForced = false
     this.#initialCliUnionDone = false
     if (this.#cliModels.size === 0 && this.#cliFamilyTiers.size === 0) return
     this.#cliModels.clear()
@@ -183,6 +210,8 @@ export class CatalogStore {
     this.clearCliModels()
     this.#acpModels.clear()
     this.#acpFamilyTiers.clear()
+    this.#liveAcpTierIds.clear()
+    this.#liveThoughtIds.clear()
     this.#catalogShrinkDetected = false
   }
 
@@ -253,9 +282,13 @@ export class CatalogStore {
 
     const activeModelId = modelSelector?.currentValue ?? options?.modelId
     const thought = findThoughtLevelSelector(configOptions)
-    if (thought && thought.options.length > 0) {
+    if (thought) {
       // 1. 按模型维度精准记录该模型声明的 thought_level
       if (activeModelId) {
+        if (!this.#liveThoughtIds.has(activeModelId)) {
+          this.#liveThoughtIds.add(activeModelId)
+          changed = true
+        }
         const prevModel = this.#modelThoughtLevels.get(activeModelId)
         const modelCurrent = authoritative
           ? thought.currentValue
@@ -271,7 +304,7 @@ export class CatalogStore {
         }
       }
 
-      // 2. 更新全局兜底槽（仅用于尚未观测且无 CLI 档位清单的模型）
+      // 2. 保留旧版缓存字段，当前模型路由不再跨模型使用它。
       const fallbackCurrent = authoritative
         ? thought.currentValue
         : keepDeclared(this.#thoughtLevel?.currentValue, thought.options)
@@ -340,9 +373,21 @@ export class CatalogStore {
     const effectiveTiers = options?.allowShrink === true
       ? nextTiers
       : new Map<string, readonly string[]>([...this.#acpFamilyTiers, ...nextTiers])
+    let sourceChanged = false
+    if (options?.allowShrink === true) {
+      for (const modelId of this.#liveAcpTierIds) {
+        if (!nextTiers.has(modelId)) sourceChanged = this.#liveAcpTierIds.delete(modelId) || sourceChanged
+      }
+    }
+    for (const modelId of nextTiers.keys()) {
+      if (!this.#liveAcpTierIds.has(modelId)) {
+        this.#liveAcpTierIds.add(modelId)
+        sourceChanged = true
+      }
+    }
     const tiersChanged = !sameTiersMap(this.#acpFamilyTiers, effectiveTiers)
     if (tiersChanged) this.#acpFamilyTiers = effectiveTiers
-    if (modelsChanged || tiersChanged) {
+    if (modelsChanged || tiersChanged || sourceChanged) {
       this.#enqueueSave()
       this.#options.onCatalogChanged?.()
       return true
@@ -368,16 +413,25 @@ export class CatalogStore {
   async refreshCliModels(force = false): Promise<void> {
     if (!this.#options.loadCliModels) return
     if (!force && this.#cliModels.size > 0) return
+    const epoch = this.#cliEpoch
     let inflight = this.#cliRefreshing
+    if (inflight && force && !this.#cliRefreshForced) {
+      await inflight
+      if (epoch === this.#cliEpoch) await this.refreshCliModels(true)
+      return
+    }
     if (!inflight) {
-      const epoch = this.#cliEpoch
+      this.#cliRefreshForced = force
       let run!: Promise<void>
       run = (async () => {
         let changed = false
         try {
           changed = await this.#loadCliModels(force, epoch)
         } finally {
-          if (this.#cliRefreshing === run) this.#cliRefreshing = undefined
+          if (this.#cliRefreshing === run) {
+            this.#cliRefreshing = undefined
+            this.#cliRefreshForced = false
+          }
         }
         if (changed && epoch === this.#cliEpoch) this.#options.onCatalogChanged?.()
       })()
@@ -405,14 +459,14 @@ export class CatalogStore {
         this.#cliFamilyTiers = nextTiers
         if (next.size > 0) this.#catalogShrinkDetected = false
         if (force && next.size > 0) {
-          await this.#pruneRetiredAcpEntriesAgainstCli(next)
+          await this.#pruneRetiredAcpEntriesAgainstCli(next, epoch)
         }
         return true
       }
       if (next.size > 0) {
         this.#catalogShrinkDetected = false
         if (force) {
-          return await this.#pruneRetiredAcpEntriesAgainstCli(next)
+          return await this.#pruneRetiredAcpEntriesAgainstCli(next, epoch)
         }
       }
     } catch {
@@ -425,8 +479,9 @@ export class CatalogStore {
    * 用户显式强制刷新（`agy models` 返回非空权威清单）时，收敛真正已下线的历史 ACP 缓存条目，
    * 避免防收缩保护把官方已退役的模型永久钉死在 `catalog.json` 中。
    */
-  async #pruneRetiredAcpEntriesAgainstCli(cliModels: ReadonlyMap<string, CatalogModelEntry>): Promise<boolean> {
+  async #pruneRetiredAcpEntriesAgainstCli(cliModels: ReadonlyMap<string, CatalogModelEntry>, epoch: number): Promise<boolean> {
     await this.#ensureCacheLoaded()
+    if (epoch !== this.#cliEpoch) return false
     let pruned = false
     for (const id of [...this.#acpModels.keys()]) {
       if (!cliModels.has(id)) {
@@ -437,6 +492,9 @@ export class CatalogStore {
     for (const id of [...this.#acpFamilyTiers.keys()]) {
       if (!cliModels.has(id)) {
         this.#acpFamilyTiers.delete(id)
+        this.#liveAcpTierIds.delete(id)
+        this.#modelThoughtLevels.delete(id)
+        this.#liveThoughtIds.delete(id)
         pruned = true
       }
     }
@@ -493,10 +551,12 @@ export class CatalogStore {
     }
     const known = this.#acpModels.get(modelId) ?? this.#cliModels.get(modelId)
     const modalities = this.#inputModalities()
+    const extendedLimit = this.#options.hasExtendedContext?.() ? extendedContextLimitFor(modelId) : undefined
     const rawContextWindow = this.#contextWindows.get(modelId)
       ?? known?.contextWindow
+      ?? extendedLimit
       ?? defaultContextWindowFor(modelId)
-    const contextWindow = Math.min(AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW, rawContextWindow)
+    const contextWindow = Math.min(extendedLimit ?? AGY_ACP_EFFECTIVE_MAX_CONTEXT_WINDOW, rawContextWindow)
     const reasoning = this.#buildReasoningInfo(modelId)
     return {
       provider,
@@ -515,56 +575,15 @@ export class CatalogStore {
     return this.#imageSupported ? ['text', 'image'] : ['text']
   }
 
-  #declaredTiersFor(modelId: string): readonly string[] | undefined {
-    const acpTiers = this.#acpFamilyTiers.get(modelId)
-    const cliTiers = this.#cliFamilyTiers.get(modelId)
-    if (acpTiers === undefined && cliTiers === undefined) return undefined
-    const merged = new Set<string>([...(acpTiers ?? []), ...(cliTiers ?? [])])
-    return [...merged].sort((a, b) => effortRank(a) - effortRank(b))
-  }
-
   #buildReasoningInfo(modelId: string): LlmModelReasoningInfo | undefined {
     const exact = this.#modelThoughtLevels.get(modelId)
-    const declaredTiers = this.#declaredTiersFor(modelId)
-
-    // ACP `models.availableModels` 或 CLI 明确表明该家族没有任何档位（如 gemini-pro-orchestrator）
-    // 且 ACP 也未为其单独观测过档位：绝不借用其它模型的全局 thoughtLevel。
-    if (!exact && declaredTiers !== undefined && declaredTiers.length === 0) return undefined
-
-    const optionByValue = new Map<string, { value: string; name: string; description?: string }>()
-    const labelLookup = new Map<string, { name: string; description?: string }>()
-    for (const opt of this.#thoughtLevel?.options ?? []) {
-      labelLookup.set(opt.value, { name: opt.name, ...(opt.description ? { description: opt.description } : {}) })
-    }
-    for (const opt of exact?.options ?? []) {
-      labelLookup.set(opt.value, { name: opt.name, ...(opt.description ? { description: opt.description } : {}) })
-    }
-
-    if (exact) {
-      for (const opt of exact.options) {
-        optionByValue.set(opt.value, { value: opt.value, name: opt.name, ...(opt.description ? { description: opt.description } : {}) })
-      }
-      // 并上 ACP availableModels / CLI 目录里该家族真实存在的档位（如 Hydrogen / Neon 的 xhigh）。
-      for (const tier of declaredTiers ?? []) {
-        if (!optionByValue.has(tier)) {
-          const meta = labelLookup.get(tier)
-          optionByValue.set(tier, { value: tier, name: meta?.name ?? TIER_LABELS[tier] ?? tier, ...(meta?.description ? { description: meta.description } : {}) })
-        }
-      }
-    } else if (declaredTiers !== undefined && declaredTiers.length > 0) {
-      // 未直接跑过该模型，但 ACP availableModels 或 CLI 已给出该家族的精确档位表：严格只暴露它自己的档位，
-      // 防止 Hydrogen/Neon 的 xhigh 串台到 Carbon/Argon/Claude/Flash。
-      for (const tier of declaredTiers) {
-        const meta = labelLookup.get(tier)
-        optionByValue.set(tier, { value: tier, name: meta?.name ?? TIER_LABELS[tier] ?? tier, ...(meta?.description ? { description: meta.description } : {}) })
-      }
-    } else if (this.#thoughtLevel && this.#thoughtLevel.options.length > 0) {
-      for (const opt of this.#thoughtLevel.options) {
-        optionByValue.set(opt.value, { value: opt.value, name: opt.name, ...(opt.description ? { description: opt.description } : {}) })
-      }
-    } else {
-      return undefined
-    }
+    const acpTiers = this.#acpFamilyTiers.get(modelId)
+    // Use a single source; an explicit empty ladder is authoritative too.
+    const tiers = (this.#liveAcpTierIds.has(modelId) ? acpTiers : undefined) ?? this.#cliFamilyTiers.get(modelId)
+    const selector = this.#liveThoughtIds.has(modelId) || tiers === undefined ? exact : undefined
+    const options: ThoughtLevelSelector['options'] = selector?.options
+      ?? (tiers ?? acpTiers ?? []).map((value) => ({ value, name: TIER_LABELS[value] ?? value }))
+    const optionByValue = new Map(options.map((opt) => [opt.value, opt]))
 
     const efforts = [...optionByValue.values()]
       .sort((a, b) => effortRank(a.value) - effortRank(b.value))
@@ -575,16 +594,8 @@ export class CatalogStore {
       }))
     if (efforts.length === 0) return undefined
 
-    const preferred = keepDeclared(exact?.currentValue, optionByValue.size > 0 ? [...optionByValue.values()] : [])
-      ?? keepDeclared(this.#thoughtLevel?.currentValue, [...optionByValue.values()])
-    const defaultValue = preferred
-      ?? efforts.find((e) => e.id.toString() === 'medium')?.id.toString()
-      ?? efforts[0]!.id.toString()
-
-    return {
-      efforts,
-      defaultEffort: ReasoningEffortId(defaultValue),
-    }
+    const preferred = keepDeclared(selector?.currentValue, options)
+    return { efforts, ...(preferred ? { defaultEffort: ReasoningEffortId(preferred) } : {}) }
   }
 
   async #ensureCacheLoaded(): Promise<void> {
@@ -629,7 +640,7 @@ export class CatalogStore {
         if (parsed.modelThoughtLevels && typeof parsed.modelThoughtLevels === 'object' && !Array.isArray(parsed.modelThoughtLevels)) {
           for (const [modelId, entry] of Object.entries(parsed.modelThoughtLevels)) {
             if (!modelId || this.#modelThoughtLevels.has(modelId)) continue
-            if (!entry || typeof entry.configId !== 'string' || !Array.isArray(entry.options) || entry.options.length === 0) continue
+            if (!entry || typeof entry.configId !== 'string' || !Array.isArray(entry.options)) continue
             const currentValue = keepDeclared(entry.currentValue, entry.options)
             this.#modelThoughtLevels.set(modelId, {
               configId: entry.configId,

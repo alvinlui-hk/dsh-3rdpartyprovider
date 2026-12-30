@@ -11,6 +11,7 @@
  */
 import React from 'react'
 import TestRenderer, { act } from 'react-test-renderer'
+import { ComposerQuotaPill } from 'dsh-provider-ui'
 import { describe, expect, it } from 'vitest'
 import {
   CatalogStore,
@@ -163,6 +164,19 @@ describe('Grok (xAI subscription) domain parsers & OAuth token lifecycle', () =>
     })
   })
 
+  it('does not turn a partial product breakdown into an account quota', () => {
+    expect(parseGrokBilling({ config: {
+      product_usage: [{ product: 'Build', usage_percent: 17 }, { product: 'chat', usage_percent: '0' },
+        { product: 'image' }, { product: 'audio', usage_percent: -1 }],
+      current_period: { type: 'BILLING_PERIOD_WEEKLY', end: '2026-12-31T00:00:00Z' },
+    } })).toEqual({
+      plan: null, percent: null, period: 'weekly', resetAt: '2026-12-31T00:00:00.000Z',
+      products: [{ product: 'Build', percent: 17 }, { product: 'chat', percent: 0 }],
+    })
+    expect(parseGrokBilling({ config: { credit_usage_percent: '0' } }).percent).toBe(0)
+    expect(parseGrokBilling({ config: { used: { val: 10 }, monthly_limit: { val: 25 } } }).percent).toBe(40)
+  })
+
   it('reuses unexpired OAuth tokens and atomically refreshes near-expiry tokens inside modifyRecord', async () => {
     let record: HostCredentialGrantRecord | undefined = {
       kind: 'grant',
@@ -198,7 +212,7 @@ describe('Grok (xAI subscription) domain parsers & OAuth token lifecycle', () =>
         readRecord: async (key) => (key === GROK_CREDENTIAL_KEY ? record : undefined),
         modifyRecord: async (key, updater) => {
           if (key !== GROK_CREDENTIAL_KEY) return undefined
-          record = await updater(record)
+          record = (await updater(record)) ?? record
           return record
         },
         deleteRecord: async (key) => {
@@ -231,6 +245,8 @@ describe('Grok (xAI subscription) domain parsers & OAuth token lifecycle', () =>
 describe('ThirdPartyController Grok OAuth sign-in, live hiddenModels sync, and subscription quota', () => {
   it('completes device-code OAuth sign-in, syncs Grok models cleanly to llm-pi-ai, toggles hiddenModels, and reads subscription usage', async () => {
     let grantRecord: HostCredentialGrantRecord | undefined
+    let refuseWrite = false
+    let reportedWindow = 500_000
     const piAiEntry = {
       options: {
         id: 'llm-pi-ai',
@@ -251,6 +267,7 @@ describe('ThirdPartyController Grok OAuth sign-in, live hiddenModels sync, and s
     const configEditor = {
       entries: () => [piAiEntry],
       edit: async (_entry: unknown, change: (cur: Record<string, unknown>) => Record<string, unknown>) => {
+        if (refuseWrite) throw new Error('fixture write failed')
         piAiEntry.options.config = change(structuredClone(piAiEntry.options.config)) as typeof piAiEntry.options.config
       },
     }
@@ -286,7 +303,7 @@ describe('ThirdPartyController Grok OAuth sign-in, live hiddenModels sync, and s
           data: [
             {
               id: 'grok-4.7',
-              context_length: 500_000,
+              context_length: reportedWindow,
               prompt_text_token_price: 20_000,
               completion_text_token_price: 100_000,
               prompt_image_token_price: 20_000,
@@ -350,7 +367,7 @@ describe('ThirdPartyController Grok OAuth sign-in, live hiddenModels sync, and s
         readRecord: async (key) => (key === GROK_CREDENTIAL_KEY ? grantRecord : undefined),
         modifyRecord: async (key, updater) => {
           if (key !== GROK_CREDENTIAL_KEY) return undefined
-          grantRecord = await updater(grantRecord)
+          grantRecord = (await updater(grantRecord)) ?? grantRecord
           return grantRecord
         },
         deleteRecord: async (key) => {
@@ -412,7 +429,7 @@ describe('ThirdPartyController Grok OAuth sign-in, live hiddenModels sync, and s
     expect(syncedState.models[0]?.pricing).toEqual({ input: 2, output: 10 })
     expect(syncedState.models[0]?.efforts).toEqual(['low', 'medium', 'high', 'xhigh'])
     expect(syncedState.models[1]?.efforts).toEqual([])
-    expect(syncedState.models[1]?.effortsDisabled).toBe(true)
+    expect(syncedState.models[1]?.effortsDisabled).toBeUndefined()
     expect(syncedState.report?.skipped).toEqual(['grok-imagine-v2'])
 
     // Verify written `providers.xai` preserves custom displayName/headers, omits api/apiKeyEnv/baseURL, and strips pricing
@@ -423,6 +440,20 @@ describe('ThirdPartyController Grok OAuth sign-in, live hiddenModels sync, and s
     expect(writtenProfile.apiKeyEnv).toBeUndefined()
     expect(writtenProfile.baseURL).toBeUndefined()
     expect((writtenProfile.models?.[0] as Record<string, unknown>).pricing).toBeUndefined()
+
+    // An xAI catalog read is not a successful sync if the route could not be saved.
+    reportedWindow = 600_000
+    refuseWrite = true
+    await controller.startConnect('grok-xai')
+    let afterFailure = await controller.getGroupState('grok-xai')
+    for (let i = 0; i < 30 && afterFailure.job.running; i++) {
+      await new Promise((r) => setTimeout(r, 15))
+      afterFailure = await controller.getGroupState('grok-xai')
+    }
+    expect(afterFailure.job.phase).toBe('failed')
+    expect(afterFailure.report).toEqual(syncedState.report)
+    expect(afterFailure.models[0]?.contextWindow).toBe(500_000)
+    refuseWrite = false
 
     // A second pass with no visibility change must be a no-op (stale transport fields no longer cause a perpetual diff)
     const idle = await controller.syncVisibility()
@@ -510,6 +541,7 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
 
     let pillCfg: PillConfigSnapshot = { enabled: true, pollMinutes: 5 }
     let signInCalls = 0
+    let usagePercent: number | null = 31
     const api: StarapiClientApi = {
       getAllStates: async (): Promise<AllStatesResult> => ({
         groups: { ...groups },
@@ -562,7 +594,7 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
         todayTokens: null,
         subscription: {
           plan: 'SuperGrok Plus',
-          percent: 31,
+          percent: usagePercent,
           period: 'weekly',
           resetAt: '2026-12-15T00:00:00Z',
           products: [{ product: 'chat', percent: 31 }],
@@ -647,6 +679,14 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
         },
       ],
     }
+    groups.claude = {
+      ...groups.claude, configured: true, routeReady: true,
+      models: [{
+        id: 'claude-preview-fixture', name: 'Claude Preview Fixture',
+        hideKey: modelHideKey(GROUP_META.claude.providerId, 'claude-preview-fixture'), providerId: GROUP_META.claude.providerId,
+        group: 'claude', contextWindow: null, maxTokens: null, efforts: [], hidden: false,
+      }],
+    }
 
     const refreshBtn = cardRenderer.root.find(
       (n) => n.type === 'button' && nodeText(n).includes('重新整理狀態'),
@@ -669,6 +709,8 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
     expect(modelsJson).toContain('$2')
     expect(modelsJson).toContain('$10')
     expect(modelsJson).toContain('固定（無強度選項）')
+    expect(modelsJson).toContain('Claude Preview Fixture')
+    expect(modelsJson).toContain('未確認')
 
     await act(async () => {
       cardRenderer.unmount()
@@ -687,6 +729,16 @@ describe('Grok Client UI: GrokProviderCard, ModelsTab pricing, and UsagePill sub
     const pillJson = JSON.stringify(pillRenderer.toJSON())
     expect(pillJson).toContain('SuperGrok Plus')
     expect(pillJson).toContain('69%')
+
+    usagePercent = null
+    await act(async () => { pillRenderer.root.findByType(ComposerQuotaPill).props.onRefresh() })
+    await settle()
+    const partial = JSON.stringify(pillRenderer.toJSON())
+    expect(partial).toContain('SuperGrok Plus')
+    expect(partial).toContain('未知')
+    expect(partial).not.toContain('69%')
+    expect(pillRenderer.root.findByType(ComposerQuotaPill).props.percent).toBeNull()
+    expect(pillRenderer.root.findByType(ComposerQuotaPill).props.miniBars).toBeUndefined()
 
     await act(async () => {
       pillRenderer.unmount()

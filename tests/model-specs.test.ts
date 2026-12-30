@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   ladderFromValues,
+  MODELS_DEV_FALLBACK_RETRY_MS,
   MODELS_DEV_PROVIDER,
   MODELS_DEV_TTL_MS,
   MODELS_DEV_URL,
@@ -75,10 +76,15 @@ describe('ModelsDevSource — resolution order', () => {
   it('does not hit the network while a fresh disk cache exists', async () => {
     const file = cacheFile()
     writeFileSync(file, JSON.stringify({ fetchedAt: T0, doc: doc('zai-coding-plan', { 'glm-5.3': row({ limit: { context: 5, output: 6 } }) }) }))
-    const { impl, calls } = fetchDouble()
-    const s = new ModelsDevSource({ cachePath: file, snapshot: SNAP, fetchImpl: impl, now: () => T0 + MODELS_DEV_TTL_MS - 1 })
+    const next = doc('zai-coding-plan', { 'glm-5.3': row({ limit: { context: 9, output: 10 } }) })
+    const { impl, calls } = fetchDouble({ status: 200, body: next })
+    let at = T0 + MODELS_DEV_TTL_MS - 1
+    const s = new ModelsDevSource({ cachePath: file, snapshot: SNAP, fetchImpl: impl, now: () => at })
     expect((await s.spec('zai', 'glm-5.3'))?.contextWindow).toBe(5)
     expect(calls).toEqual([])
+    at += 1
+    expect((await s.spec('zai', 'glm-5.3'))?.contextWindow).toBe(9)
+    expect(calls).toEqual([MODELS_DEV_URL])
   })
 
   it('refreshes when the cache is older than the TTL and rewrites it', async () => {
@@ -170,6 +176,54 @@ describe('ModelsDevSource — failure fallbacks', () => {
     expect(JSON.parse(readFileSync(file, 'utf8')).doc).toEqual(stale)
   })
 
+  it('rejects an object response with no usable plan providers instead of masking fallbacks', async () => {
+    for (const body of [{}, { error: 'maintenance' }, doc('zai-coding-plan', {}), doc('zai-coding-plan', { bogus: { limit: { context: -1 } } })]) {
+      const { impl } = fetchDouble({ status: 200, body })
+      const s = new ModelsDevSource({ cachePath: null, snapshot: SNAP, fetchImpl: impl })
+      expect((await s.spec('zai', 'glm-5.3'))?.contextWindow).toBe(1_000_000)
+      expect(s.lastError).toBe('no_usable_providers')
+    }
+  })
+
+  it('keeps per-provider disk and snapshot fallbacks across partial live responses and restarts', async () => {
+    const file = cacheFile()
+    const mm = doc('minimax', { 'MiniMax-M4': row({ limit: { context: 125, output: 25 } }) })
+    const qwen = doc('alibaba-token-plan', { 'qwen4-max': row({ limit: { context: 200, output: 41 } }) })
+    writeFileSync(file, JSON.stringify({ fetchedAt: T0, doc: mm }))
+    const live = doc('zai-coding-plan', { 'glm-5.3': row({ limit: { context: 350, output: 70 } }) })
+    const { impl, calls } = fetchDouble({ status: 200, body: { ...live, minimax: { models: [] } } })
+    const at = T0 + MODELS_DEV_TTL_MS
+    const s = new ModelsDevSource({ cachePath: file, snapshot: { ...SNAP, ...qwen }, fetchImpl: impl, now: () => at })
+    expect((await s.spec('zai', 'glm-5.3'))?.contextWindow).toBe(350)
+    expect((await s.spec('minimax', 'MiniMax-M4'))?.contextWindow).toBe(125)
+    expect((await s.spec('qwen-plan', 'qwen4-max'))?.contextWindow).toBe(200)
+    expect(s.lastError).toBe('partial_providers')
+    expect(calls).toEqual([MODELS_DEV_URL])
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+      fetchedAt: at, fetchedAtByProvider: { minimax: T0 }, doc: { ...mm, ...live },
+    })
+
+    const restartedFetch = fetchDouble({ status: 503 })
+    const restarted = new ModelsDevSource({ cachePath: file, snapshot: { ...SNAP, ...qwen }, fetchImpl: restartedFetch.impl, now: () => at + 1 })
+    expect((await restarted.spec('minimax', 'MiniMax-M4'))?.contextWindow).toBe(125)
+    expect((await restarted.spec('zai', 'glm-5.3'))?.contextWindow).toBe(350)
+    expect(restartedFetch.calls).toEqual([MODELS_DEV_URL])
+  })
+
+  it('retries a missing provider after the fallback interval and retains recent live data without disk', async () => {
+    const first = doc('zai-coding-plan', { 'glm-5.3': row({ limit: { context: 350, output: 70 } }) })
+    const snapshot = { ...SNAP, ...doc('minimax', { 'MiniMax-M4': row() }) }
+    const mm = doc('minimax', { 'MiniMax-M4': row({ limit: { context: 125, output: 25 } }) })
+    const { impl, calls } = fetchDouble({ status: 200, body: first }, { status: 200, body: mm })
+    let now = T0
+    const s = new ModelsDevSource({ cachePath: null, snapshot, fetchImpl: impl, now: () => now })
+    expect((await s.spec('minimax', 'MiniMax-M4'))?.contextWindow).toBe(1_000_000)
+    now += MODELS_DEV_FALLBACK_RETRY_MS
+    expect((await s.spec('minimax', 'MiniMax-M4'))?.contextWindow).toBe(125)
+    expect((await s.spec('zai', 'glm-5.3'))?.contextWindow).toBe(350)
+    expect(calls).toHaveLength(2)
+  })
+
   it('shares one in-flight load between concurrent readers and retries after invalidate()', async () => {
     const { impl, calls } = fetchDouble(
       { status: 200, body: doc('zai-coding-plan', { 'glm-5.3': row() }) },
@@ -186,7 +240,7 @@ describe('ModelsDevSource — failure fallbacks', () => {
   })
 
   it('never writes a cache file when cachePath is null', async () => {
-    const { impl } = fetchDouble({ status: 200, body: doc('zai-coding-plan', {}) })
+    const { impl } = fetchDouble({ status: 200, body: SNAP })
     const s = new ModelsDevSource({ cachePath: null, snapshot: SNAP, fetchImpl: impl })
     await s.knownIds('zai')
     expect(s.lastError).toBeUndefined()
@@ -225,6 +279,21 @@ describe('models.dev document parsing', () => {
     const spec = (await s.spec('qwen-plan', 'glm-5.4'))!
     expect(spec.contextWindow).toBe(1_000_000)
     expect(spec.input).toEqual(['text', 'image'])
+  })
+
+  it('uses the Qwen GLM fallback only for fields absent from the latest plan metadata', async () => {
+    const current = doc('alibaba-token-plan', { 'glm-5.4': {
+      name: 'Current plan GLM', limit: { context: 1_048_576 }, modalities: { input: ['text'] },
+      reasoning: true, reasoning_options: [{ type: 'effort', values: ['high', 'xhigh'] }],
+    } })
+    const { impl } = fetchDouble({ status: 200, body: current })
+    const s = new ModelsDevSource({ cachePath: null, fetchImpl: impl })
+    const expected = {
+      name: 'Current plan GLM', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text'],
+      reasoningEfforts: { high: 'high', xhigh: 'xhigh' },
+    }
+    expect(await s.spec('qwen-plan', 'glm-5.4')).toEqual(expected)
+    expect(s.specNow('qwen-plan', 'glm-5.4')).toEqual(expected)
   })
 
   it('every exception row is a real plan model (no dead overrides)', () => {

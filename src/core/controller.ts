@@ -38,7 +38,7 @@ import type { ThirdPartyHostConfig } from '../settings.js'
 import type { HostContextLike, LlmServiceLike, ProviderBackend } from './backend.js'
 import type { CatalogStore } from './catalog-store.js'
 import { normalizeKey, redact, StarapiError } from './errors.js'
-import { FAMILIES, rootFor } from './families.js'
+import { buildRelayModelEntry, FAMILIES, rootFor } from './families.js'
 import type { BuiltModelEntry, FamilyDefinition, StoredModelLike, StoredProviderProfile } from './families.js'
 import { MODELS_DEV_SNAPSHOT } from './models-dev-snapshot.js'
 import { ModelsDevSource } from './model-specs.js'
@@ -50,11 +50,14 @@ import {
   deleteGrokCredential,
   fetchGrokCatalog,
   fetchGrokSubscriptionUsage,
+  getGrokCredentialState,
   GROK_CREDENTIAL_KEY,
-  isGrokSignedIn,
+  GrokCredentialHealth,
+  isGrokSignInRequired,
   resolveAuthorizationService,
   resolveGrokAccessToken,
 } from './grok.js'
+import type { AuthorizationServiceLike } from './grok.js'
 import {
   DEFAULT_PROBE_BUDGET_MS,
   DEFAULT_PROBE_TIMEOUT_MS,
@@ -140,6 +143,14 @@ interface GrokAttemptState {
   controller: AbortController
 }
 
+function describeGrokAuthorization(auth: AuthorizationServiceLike | undefined) {
+  try {
+    return auth?.describe(GROK_CREDENTIAL_KEY)
+  } catch {
+    return undefined
+  }
+}
+
 export class ThirdPartyController {
   private readonly _ctx: HostContextLike
   private readonly _backend: ProviderBackend
@@ -159,6 +170,8 @@ export class ThirdPartyController {
     minimax: idleJob(),
   }
   private _grokAttempt: GrokAttemptState | undefined
+  private _grokConnectTask: Promise<void> | undefined
+  private readonly _grokCredentialHealth = new GrokCredentialHealth()
   private readonly _usageCache = new Map<GatewayId, UsageCacheEntry>()
   private readonly _relayUsage = new Map<GroupId, RelayUsageSlot>()
   private readonly _usageSalt = randomBytes(32)
@@ -239,9 +252,6 @@ export class ThirdPartyController {
   }
 
   private async keyConfigured(family: FamilyDefinition): Promise<boolean> {
-    if (family.authKind === 'oauth') {
-      return isGrokSignedIn(this._ctx)
-    }
     if (!family.keyRef) return false
     try {
       return (await this._ctx.credentials.describe(family.keyRef))?.configured === true
@@ -256,23 +266,18 @@ export class ThirdPartyController {
     return typeof hit?.value === 'string' && hit.value.length > 0 ? hit.value : undefined
   }
 
-  private getGrokOauthStateView(): GrokOauthStateView {
-    const auth = resolveAuthorizationService(this._ctx)
-    let desc: ReturnType<NonNullable<typeof auth>['describe']>
-    try {
-      desc = auth?.describe(GROK_CREDENTIAL_KEY)
-    } catch {
-      desc = undefined
-    }
+  private getGrokOauthStateView(reauthRequired: boolean): GrokOauthStateView {
+    const desc = describeGrokAuthorization(resolveAuthorizationService(this._ctx))
     const oauthMethod = desc?.methods?.find((m) => m.id === 'oauth')
     const current = this._grokAttempt
     return {
-      authAvailable: auth !== undefined,
+      authAvailable: oauthMethod !== undefined,
       methodLabel: typeof oauthMethod?.label === 'string' ? oauthMethod.label : null,
       status: current?.status ?? 'idle',
       inFlight: desc?.inFlight === true || current?.status === 'pending',
       notices: current ? current.notices.map((n) => ({ ...n })) : [],
       error: current?.error ?? null,
+      reauthRequired,
     }
   }
 
@@ -330,13 +335,14 @@ export class ThirdPartyController {
     const specFillPending = family.authKind === 'catalog-key'
       ? countSpecFillNow(family, { ...(profile ?? {}), models: allCatalogModels }, this._specs)
       : 0
+    const grok = family.authKind === 'oauth' ? await getGrokCredentialState(this._ctx, this._grokCredentialHealth) : undefined
 
     return {
       group: family.id,
       providerId: family.providerId,
       gateway: family.gateway,
       baseURL: family.baseFor(root),
-      keySet: await this.keyConfigured(family),
+      keySet: grok?.keySet ?? await this.keyConfigured(family),
       configured,
       allHidden,
       needsRepair: repairReasons.length > 0,
@@ -348,7 +354,7 @@ export class ThirdPartyController {
       job: { ...this._jobs[group] },
       report,
       lastSync: this._lastSync[group] ?? null,
-      ...(family.authKind === 'oauth' ? { oauth: this.getGrokOauthStateView() } : {}),
+      ...(grok ? { oauth: this.getGrokOauthStateView(grok.reauthRequired) } : {}),
     }
   }
 
@@ -371,11 +377,13 @@ export class ThirdPartyController {
   }
 
   async startGrokSignIn(): Promise<GroupStateView> {
+    if (this._disposed) throw new StarapiError('BUSY', 'controller is disposed')
     const auth = resolveAuthorizationService(this._ctx)
-    if (!auth) {
-      throw new StarapiError('GROK_AUTH_UNAVAILABLE', 'authorization service is not available in this profile')
+    const desc = describeGrokAuthorization(auth)
+    if (!auth || !desc?.methods?.some((method) => method.id === 'oauth')) {
+      throw new StarapiError('GROK_AUTH_UNAVAILABLE', 'xAI device authorization is not registered in this profile')
     }
-    if (this._grokAttempt?.status === 'pending') {
+    if (this._grokAttempt?.status === 'pending' || desc.inFlight) {
       return this.getGroupState('grok-xai')
     }
 
@@ -387,8 +395,9 @@ export class ThirdPartyController {
     }
     this._grokAttempt = next
 
-    void auth
-      .begin({
+    // DSH commits the replacement only after authorization. Keep any stale grant until then.
+    void Promise.resolve()
+      .then(() => auth.begin({
         key: GROK_CREDENTIAL_KEY,
         method: 'oauth',
         signal: next.controller.signal,
@@ -407,7 +416,7 @@ export class ThirdPartyController {
             return Promise.reject(new Error('Grok device sign-in does not accept manual prompts'))
           },
         },
-      })
+      }))
       .then(async (outcome) => {
         if (this._disposed || this._grokAttempt !== next) return
         if (outcome.status !== 'authorized') {
@@ -416,7 +425,10 @@ export class ThirdPartyController {
         }
         next.status = 'authorized'
         this.invalidateUsageCache('xai')
-        if (!this._disposed && !this._jobs['grok-xai'].running) {
+        // A pre-login sync may be finishing with the previous grant. After it settles, resync
+        // with the newly committed grant instead of leaving its failure as the last job.
+        if (this._jobs['grok-xai'].running) await this._grokConnectTask
+        if (!this._disposed && this._grokAttempt === next && !this._jobs['grok-xai'].running) {
           try {
             await this.startConnect('grok-xai')
           } catch (err) {
@@ -424,14 +436,15 @@ export class ThirdPartyController {
           }
         }
       })
-      .catch((error) => {
+      .catch(() => {
         if (this._grokAttempt !== next) return
         if (next.controller.signal.aborted) {
           next.status = 'cancelled'
           next.error = null
         } else {
           next.status = 'failed'
-          next.error = syncErrorText(error)
+          // The provider's error can contain OAuth response content. Never send it over RPC.
+          next.error = 'xAI device sign-in failed; start a new attempt'
         }
       })
 
@@ -439,18 +452,9 @@ export class ThirdPartyController {
   }
 
   async cancelGrokSignIn(): Promise<GroupStateView> {
-    const auth = resolveAuthorizationService(this._ctx)
-    try {
-      auth?.cancel(GROK_CREDENTIAL_KEY)
-    } catch {
-      /* ignore cancel error if already settled */
-    }
-    try {
-      this._grokAttempt?.controller.abort()
-    } catch {
-      /* ignore */
-    }
     if (this._grokAttempt && this._grokAttempt.status === 'pending') {
+      // Abort only our attempt, not a Device OAuth attempt opened from another DSH surface.
+      this._grokAttempt.controller.abort()
       this._grokAttempt = { ...this._grokAttempt, status: 'cancelled', error: null }
     }
     return this.getGroupState('grok-xai')
@@ -466,9 +470,8 @@ export class ThirdPartyController {
     this._jobControllers[group] = jobController
     if (family.authKind === 'oauth') {
       this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
-      this._catalog.clearReport(group)
       this.invalidateUsageCache(family.gateway)
-      void this.runGrokConnectJob(family, jobController.signal)
+      this._grokConnectTask = this.runGrokConnectJob(family, jobController.signal)
       return this.getGroupState(group)
     }
     if (family.authKind === 'catalog-key') {
@@ -483,7 +486,6 @@ export class ThirdPartyController {
     }
     const typedKey = rawKey === undefined || rawKey === null || rawKey === '' ? undefined : normalizeKey(rawKey)
     this._jobs[group] = { ...idleJob(), running: true, phase: 'starting' }
-    this._catalog.clearReport(group)
     this.invalidateUsageCache(family.gateway)
     void this.runConnectJob(family, typedKey, jobController.signal)
     return this.getGroupState(group)
@@ -538,7 +540,6 @@ export class ThirdPartyController {
           upstreamDown: false,
         }
         const catalogModels = plan.value as BuiltModelEntry[]
-        this._catalog.setConnected(family.id, catalogModels, report, liveProfile)
 
         if (plan.added.length > 0) {
           const hidden = this.hiddenSet()
@@ -554,6 +555,9 @@ export class ThirdPartyController {
             await this._backend.writeModels(family, this.resolveRoot(family, liveProfile), visible, liveProfile)
           }
         }
+        // A failed settings write must not mark newly found IDs as installed. The next
+        // scan would otherwise hydrate from this cache and incorrectly skip the retry.
+        this._catalog.setConnected(family.id, catalogModels, report, liveProfile)
         return plan.added
       })
 
@@ -596,7 +600,7 @@ export class ThirdPartyController {
     try {
       this._backend.assertAvailable()
       update({ phase: 'key' })
-      const token = await resolveGrokAccessToken(this._ctx, this._fetchImpl)
+      const token = await resolveGrokAccessToken(this._ctx, this._fetchImpl, this._grokCredentialHealth)
       tokenForRedaction = token
       if (this._disposed || signal.aborted) return
 
@@ -628,12 +632,12 @@ export class ThirdPartyController {
       await this.enqueueMutation(async () => {
         if (this._disposed || signal.aborted) return
         const existingProfile = this._backend.readProfile(family)
-        this._catalog.setConnected(family.id, entries, report, existingProfile)
-
-        const root = this.resolveRoot(family)
+        const root = this.resolveRoot(family, existingProfile)
         const hidden = this.hiddenSet()
         const visible = entries.filter((entry) => !hidden.has(modelHideKey(family.providerId, entry.id)))
-        await this._backend.writeModels(family, root, visible, this._catalog.get(family.id)?.preservedProfile)
+        const preserved = existingProfile ?? this._catalog.get(family.id)?.preservedProfile
+        await this._backend.writeModels(family, root, visible, preserved)
+        this._catalog.setConnected(family.id, entries, report, existingProfile)
       })
 
       this.invalidateUsageCache(family.gateway)
@@ -642,6 +646,10 @@ export class ThirdPartyController {
       if (this._disposed || signal.aborted) {
         update({ running: false, phase: 'idle', error: null, detail: null, finishedAt: Date.now() })
         return
+      }
+      if (tokenForRedaction && isGrokSignInRequired(error)) {
+        this._grokCredentialHealth.rejectAccess(tokenForRedaction)
+        this.invalidateUsageCache(family.gateway)
       }
       const secrets = tokenForRedaction ? [tokenForRedaction] : []
       const detail = error instanceof StarapiError ? redact(error.detail, secrets) : redact(error, secrets)
@@ -668,7 +676,11 @@ export class ThirdPartyController {
     let keyForRedaction: string | undefined = typedKey
     try {
       this._backend.assertAvailable()
-      const key = typedKey ?? (await this.storedKey(family))
+      const storedKey = await this.storedKey(family).catch((error: unknown) => {
+        if (typedKey === undefined) throw error
+        return undefined
+      })
+      const key = typedKey ?? storedKey
       keyForRedaction = key
       if (key === undefined) throw new StarapiError('NO_KEY', 'no key was given and none is stored')
       if (this._disposed || signal.aborted) return
@@ -709,18 +721,15 @@ export class ThirdPartyController {
       }
 
       update({ phase: 'saving' })
-      // Preserve previously verified catalog capabilities when a re-probe hits a transient outage
-      // (`probe.state === 'unknown'`), matching Grok's `previousEntries` protection.
+      // Merge only from the catalog attached to the same route. Do not carry cached route
+      // observations across a known mirror or manually entered key change.
+      const previous = this._catalog.get(family.id)
+      const sameScope = (typedKey === undefined || typedKey === storedKey)
+        && previous?.preservedProfile?.baseURL === family.managedBaseUrl(root)
       const previousById = new Map(
-        ((this._catalog.get(family.id)?.models ?? []) as BuiltModelEntry[]).map((entry) => [entry.id, entry]),
+        (sameScope ? previous?.models ?? [] : []).map((entry) => [entry.id, entry]),
       )
-      const entries = kept.map((probe) => {
-        if (probe.state === 'unknown') {
-          const prev = previousById.get(probe.id)
-          if (prev) return prev
-        }
-        return family.entry(probe)
-      })
+      const entries = kept.map((probe) => buildRelayModelEntry(family, probe, listed.specs.get(probe.id), previousById.get(probe.id)))
       const report: ConnectReportView = {
         at: Date.now(),
         models: kept.map((probe, idx) => ({
@@ -737,11 +746,11 @@ export class ThirdPartyController {
       await this.enqueueMutation(async () => {
         if (this._disposed || signal.aborted) return
         const existingProfile = this._backend.readProfile(family)
-        this._catalog.setConnected(family.id, entries, report, existingProfile)
-
         const hidden = this.hiddenSet()
         const visible = entries.filter((entry) => !hidden.has(modelHideKey(family.providerId, entry.id)))
-        await this._backend.writeModels(family, root, visible, this._catalog.get(family.id)?.preservedProfile)
+        const preserved = existingProfile ?? previous?.preservedProfile
+        await this._backend.writeModels(family, root, visible, preserved)
+        this._catalog.setConnected(family.id, entries, report, { ...preserved, baseURL: family.managedBaseUrl(root) })
       })
 
       this.invalidateUsageCache(family.gateway)
@@ -1115,11 +1124,6 @@ export class ThirdPartyController {
     this._syncTimer = undefined
     this._volatileDeferredGroups.clear()
     try {
-      resolveAuthorizationService(this._ctx)?.cancel(GROK_CREDENTIAL_KEY)
-    } catch {
-      /* already settled */
-    }
-    try {
       this._grokAttempt?.controller.abort()
     } catch {
       /* already settled */
@@ -1192,7 +1196,7 @@ export class ThirdPartyController {
     const run = (async (): Promise<UsageSnapshot> => {
       let tokenForRedaction: string | undefined
       try {
-        const token = await resolveGrokAccessToken(this._ctx, this._fetchImpl)
+        const token = await resolveGrokAccessToken(this._ctx, this._fetchImpl, this._grokCredentialHealth)
         tokenForRedaction = token
         const subscription = await fetchGrokSubscriptionUsage(token, this._fetchImpl)
         const snap: UsageSnapshot = {
@@ -1210,6 +1214,10 @@ export class ThirdPartyController {
         entry.fetchedAt = Date.now()
         return snap
       } catch (error) {
+        if (isGrokSignInRequired(error)) {
+          if (tokenForRedaction) this._grokCredentialHealth.rejectAccess(tokenForRedaction)
+          entry.snapshot = undefined
+        }
         const secrets = tokenForRedaction ? [tokenForRedaction] : []
         const code = error instanceof StarapiError ? error.code : 'UPSTREAM'
         const detail = error instanceof StarapiError ? redact(error.detail, secrets) : redact(error, secrets)
@@ -1403,6 +1411,9 @@ export class ThirdPartyController {
     let finish: { kind?: string; failure?: { code?: string; message?: string } } | undefined
 
     try {
+      if (family.authKind === 'oauth') {
+        secrets.push(await resolveGrokAccessToken(this._ctx, this._fetchImpl, this._grokCredentialHealth))
+      }
       for await (const chunk of llm.stream({
         provider: family.providerId,
         model: req.model,
@@ -1424,7 +1435,7 @@ export class ThirdPartyController {
         kind: 'error',
         failure: {
           code,
-          message: redact(error, secrets),
+          message: redact(error instanceof StarapiError ? error.detail : error, secrets),
         },
       }
     }

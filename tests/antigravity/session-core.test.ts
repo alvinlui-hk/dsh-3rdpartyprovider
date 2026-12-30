@@ -332,7 +332,7 @@ describe('v1.0 session core pure invariants (zero mocks)', () => {
     expect(missingDecision).toMatchObject({ kind: 'unrecoverable' })
   })
 
-  it('CatalogStore isolates thought_level per model, unions CLI family tiers, ignores non-authoritative currentValue, and omits tierless models', async () => {
+  it('CatalogStore isolates thought_level per model, uses CLI as a fallback, ignores non-authoritative currentValue, and omits tierless models', async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), 'agy-cat-'))
     dirs.push(cacheDir)
 
@@ -366,7 +366,7 @@ describe('v1.0 session core pure invariants (zero mocks)', () => {
     // Claude Sonnet 5.5 绝不能被 Hydrogen 的 xhigh 污染！
     const claude = await store.resolveModel('antigravity-acp', 'claude-sonnet-5-5')
     expect(claude.reasoning?.efforts.map((e) => e.id.toString())).toEqual(['low', 'medium', 'high'])
-    expect(claude.reasoning?.defaultEffort?.toString()).toBe('medium')
+    expect(claude.reasoning?.defaultEffort).toBeUndefined()
 
     // 无档位模型 Orchestrator 必须省略 reasoning
     const orchestrator = await store.resolveModel('antigravity-acp', 'gemini-pro-orchestrator')
@@ -1344,7 +1344,8 @@ describe('v1.0 session core pure invariants (zero mocks)', () => {
     const neon = await catalog.resolveModel('antigravity-acp', 'gemini-4-neon')
     const claude = await catalog.resolveModel('antigravity-acp', 'claude-opus-5-5')
     const orch = await catalog.resolveModel('antigravity-acp', 'gemini-pro-orchestrator')
-    expect(neon.reasoning?.efforts.map((e) => e.id.toString())).toContain('xhigh')
+    // The family catalog lists xhigh, but the active selector does not accept it.
+    expect(neon.reasoning?.efforts.map((e) => e.id.toString())).toEqual(['low', 'medium', 'high'])
     expect(claude.reasoning?.efforts.map((e) => e.id.toString())).toEqual(['low', 'high'])
     expect(orch.reasoning).toBeUndefined()
 

@@ -29,6 +29,24 @@ function stripModelsFromProfile(profile: StoredProviderProfile | undefined): Sto
   return copy
 }
 
+/** Keep only locally measured facts that still match the live route through profile reconciliation. */
+function catalogModelFromProfile(live: StoredModelLike, cached?: StoredModelLike): StoredModelLike {
+  if (live === null || typeof live !== 'object') return live
+  const { relayProbe: _ignore, ...model } = live
+  const previousFacts = cached?.relayProbe
+  const relayProbe = cached && previousFacts && {
+    ...(live.maxTokens === cached.maxTokens && previousFacts.cap !== undefined ? { cap: previousFacts.cap } : {}),
+    ...(JSON.stringify(live.reasoningEfforts) === JSON.stringify(cached.reasoningEfforts)
+      ? { off: previousFacts.off, xhigh: previousFacts.xhigh, max: previousFacts.max }
+      : {}),
+  }
+  return {
+    ...(cached?.pricing ? { pricing: cached.pricing } : {}),
+    ...model,
+    ...(relayProbe && Object.values(relayProbe).some((value) => value !== undefined) ? { relayProbe } : {}),
+  }
+}
+
 export class CatalogStore {
   private readonly _filePath: string | null
   private readonly _groups = new Map<GroupId, StoredGroupCatalog>()
@@ -123,14 +141,15 @@ export class CatalogStore {
     if (!existing) {
       if (profileModels.length === 0) return []
       const preserved = stripModelsFromProfile(profile)
+      const models = profileModels.map((m) => catalogModelFromProfile(m))
       this._groups.set(group, {
-        models: profileModels.map((m) => ({ ...m })),
+        models,
         ...(preserved ? { preservedProfile: preserved } : {}),
         report: null,
         updatedAt: Date.now(),
       })
       this.flush()
-      return profileModels
+      return models
     }
 
     if (profileModels.length === 0) {
@@ -149,19 +168,12 @@ export class CatalogStore {
       if (!id) continue
       seen.add(id)
       const live = liveById.get(id)
-      merged.push(
-        live
-          ? {
-              ...(m.pricing ? { pricing: m.pricing } : {}),
-              ...live,
-            }
-          : m,
-      )
+      merged.push(live ? catalogModelFromProfile(live, m) : m)
     }
     let added = false
     for (const [id, m] of liveById) {
       if (!seen.has(id)) {
-        merged.push(m)
+        merged.push(catalogModelFromProfile(m))
         added = true
       }
     }

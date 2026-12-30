@@ -78,7 +78,11 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 
 ## 安裝
 
-以下 npm 同 GitHub 安裝例子指向已發佈嘅 2.6.0，已包括 2.5.4 餘額修正。唔使先裝 2.5.4，亦唔好同時安裝兩份。
+以下安裝例子固定用 `2.6.3`。唔使先裝中間版本，亦唔好同時安裝兩份。如果 npm 暫時未列出呢個版本，可以用 GitHub Release 嘅 `.tgz` 附件。
+
+2.6.3 包含 Grok「重新登入」同模型發現修正。要搵新模型，請喺相應供應商卡片 **重新同步／掃描**；「模型」分頁嘅 **重新讀取清單** 唔會重新探測中轉、Grok 或 Coding Plan。Grok 只同步當前登入返回嘅聊天模型（未標價嘅亦可以同步）；網頁或 App 見到嘅型號唔代表同時經插件介面提供。
+
+Grok 額度顯示：xAI 冇回傳總額度時，會保留有提供嘅方案、分項用量、重置時間同預付餘額。要核對實際額度，可以去 [Grok 官方 Dashboard](https://grok.com/dashboard)。
 
 需要 DeepSeek Harness **`0.3.0-rc.2` 或以上（已原生兼容 `0.3.x` 及 `0.4.0-rc.1` / `0.4.x`）**（2.5.0 起改用 React 19 客戶端運行時，唔再支援 DSH 0.2.x），同有 Web 介面嘅 profile（Desktop 或 `dsh web`）。插件係 DSH bundle，請用 DSH 插件管理器安裝；單獨喺其他資料夾執行 `npm install` 唔會將插件加入 DSH profile。
 
@@ -91,32 +95,32 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入（建議指定版本）：
 
 ```text
-@alvinlui-hk/dsh-starapi@2.6.0
+@alvinlui-hk/dsh-starapi@2.6.3
 ```
 
 或者用 CLI：
 
 ```bash
-dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.6.0
+dsh plugin --profile <profile> add @alvinlui-hk/dsh-starapi@2.6.3
 ```
 
 `dsh plugin` 後面嘅參數會直接傳俾 pnpm。如果 `dsh` 唔喺 PATH，Windows 嘅 launcher 喺 `%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`（macOS 位置未核實，請喺 app bundle 入面搵）。
 
-安裝後確認版本係 `2.6.0`，而且只有一個 `starapi` entry。
+安裝後確認版本係 `2.6.3`，而且只有一個 `starapi` entry。
 
 ### 方法二：由 GitHub Release `.tgz` 安裝
 
 喺 DSH **插件 → 添加插件** 嘅「包名或地址」貼入 Release 附件網址：
 
 ```text
-https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.6.0/alvinlui-hk-dsh-starapi-2.6.0.tgz
+https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.6.3/alvinlui-hk-dsh-starapi-2.6.3.tgz
 ```
 
 如果你下載咗 `.tgz` 落本機，亦可以貼入佢嘅絕對路徑。用路徑安裝後請保留原檔，profile 之後重裝依賴仍可能需要讀取佢。
 
 ### 方法三：用 DSH 入面嘅 Agent
 
-要求 Agent「將 `@alvinlui-hk/dsh-starapi@2.6.0` 由 npm 安裝到目前 DSH profile 並啟用」。確認安裝結果係 2.6.0、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+要求 Agent「將目前 DSH profile 嘅 `@alvinlui-hk/dsh-starapi` 更新到 `2.6.3`，保留設定、登入同模型路由」。確認安裝結果係 `2.6.3`、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
 
 ### 方法四：由本地源碼構建安裝
 
@@ -145,9 +149,9 @@ https://raw.githubusercontent.com/alvinlui-hk/dsh-3rdpartyprovider/main/market/i
 
 Qwen Token Plan、Z.ai、MiniMax 三個內置供應商嘅新模型（`qwen4-max`、`MiniMax-M4`、`glm-5.4` 等）喺 DSH 內置嘅 pi-ai 目錄入面冇資料，所以掃描出嚟嘅新 row 只有 ID，冇上下文、輸出上限同思考級別。插件而家自動補返，優先次序係：
 
-1. **你自己改過嘅 entry 永遠唔郁。** 只要一個 row 有任何你填過嘅字段，插件就唔會改佢嘅上下文、輸出上限或者已有嘅思考級別。
-2. **實測例外**：我哋用真實 plan 發請求證明過社群資料唔準嘅幾行，例如 Z.ai 嘅 `xhigh` 同 MiniMax 嘅 `minimal`。
-3. **[models.dev](https://models.dev)**：公開、每日更新嘅模型目錄。插件喺背景讀取，disk cache 24 小時，並隨插件附一份快照，離線都用得。
+1. **保留你手動設定嘅欄位。** 掃描只加新模型；手動補齊時只填未有值嘅欄位，唔會改已設定嘅上下文、輸出上限或者思考級別。
+2. **[models.dev](https://models.dev)**：公開、每日更新嘅模型目錄。插件喺背景讀取，每個供應商分開計 24 小時 cache，並隨插件附一份快照，離線都用得。
+3. **實測例外**：已知例外可補回目錄缺漏；唔會將舊版兜底當成新嘅實測值。
 4. 以上都冇資料嘅模型，保持淨 ID，**唔會估**。
 
 思考級別揀單只列出**效果真係唔同**嘅級別，唔係 API 肯收嘅全部值 —— 好多廠商乜值都回 200，然後靜靜雞映射去隔籬一格。

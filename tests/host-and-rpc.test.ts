@@ -240,14 +240,14 @@ describe('Pure helpers & classifiers', () => {
   it('classifyEffort & classifyOff validate echoed levels on RC', () => {
     expect(classifyEffort({ status: 200, message: '', json: { reasoning: { effort: 'max' } } }, 'max')).toBe(true)
     expect(classifyEffort({ status: 200, message: '', json: { reasoning: { effort: 'xhigh' } } }, 'max')).toBe(false)
-    expect(classifyEffort({ status: 200, message: '', json: {} }, 'max')).toBe(true)
+    expect(classifyEffort({ status: 200, message: '', json: {} }, 'max')).toBeUndefined()
     expect(classifyEffort({ status: 400, message: '' })).toBe(false)
     expect(classifyEffort({ status: 503, message: '' })).toBeUndefined()
 
     expect(classifyOff({ status: 200, message: '', json: { reasoning: { effort: 'none' } } })).toBe(true)
     expect(classifyOff({ status: 200, message: '', json: { reasoning: { effort: 'low' } } })).toBe(false)
-    expect(classifyOff({ status: 200, message: '', json: {} })).toBe(false)
-    expect(classifyOff({ status: 400, message: '' })).toBe(false)
+    expect(classifyOff({ status: 200, message: '', json: {} })).toBeUndefined()
+    expect(classifyOff({ status: 400, message: 'Unsupported reasoning effort "none"' })).toBe(false)
     expect(classifyOff({ status: 503, message: '' })).toBeUndefined()
   })
 

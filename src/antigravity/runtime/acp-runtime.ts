@@ -57,6 +57,7 @@ export interface AcpRuntimeManagerOptions {
   isLinkBusy?: (link: AgentLink) => boolean
   /** 启动受管 ACP 进程前准备本地 loopback OTel `/v1/traces` 接收端点（失败时降级省略，不阻塞启动）。 */
   resolveOtelConfig?: () => Promise<OtelBridgeConfig | undefined>
+  onContextPolicyChanged?: () => void
   log?: AcpRuntimeLog
   /** 仅测试覆写：检查 Windows Low 完整性。 */
   checkLowIntegrity?: (executable: string) => Promise<boolean>
@@ -69,21 +70,34 @@ interface ManagedRuntime {
   readonly accountId: string
   readonly accountRevision: number
   readonly proxyKey: string
+  readonly binaryEpoch: number
+  readonly extendedContext: boolean
 }
 
 interface InflightLaunch {
   readonly accountId: string
   readonly accountRevision: number
   readonly proxyKey: string
+  readonly binaryEpoch: number
   readonly abort: AbortController
   readonly promise: Promise<ManagedRuntime>
   waiters: number
+}
+
+function hasExtendedContextContract(agentInfo: { name: string; version: string } | null | undefined): boolean {
+  if (agentInfo?.name !== 'Antigravity ACP Server') return false
+  // Pure stable 1.5.32+ or 1.6.x only; other release lines and previews are unverified.
+  const version = typeof agentInfo.version === 'string' ? /^1\.(5|6)\.(0|[1-9]\d*)$/.exec(agentInfo.version) : null
+  return version !== null && version[0] === agentInfo.version && Number.isSafeInteger(Number(version[2]))
+    && (version[1] === '6' || Number(version[2]) >= 32)
 }
 
 export class AcpRuntimeManager {
   #current: ManagedRuntime | undefined
   readonly #retired = new Map<AgentLink, ManagedRuntime>()
   readonly #inflights = new Set<InflightLaunch>()
+  #binaryKey: string | undefined
+  #binaryEpoch = 0
   #disposed = false
   readonly #options: AcpRuntimeManagerOptions
 
@@ -95,6 +109,15 @@ export class AcpRuntimeManager {
     return this.#retired.size
   }
 
+  /** Never infer the compaction contract from nominal usage size, CLI catalog rows or disk cache. */
+  get extendedContext(): boolean {
+    const managed = this.#current
+    if (!managed || managed.link.closed || !managed.extendedContext) return false
+    const account = this.#options.resolveAccount()
+    return managed.accountId === account.id && managed.accountRevision === account.revision
+      && managed.proxyKey === this.#currentProxyKey() && managed.binaryEpoch === this.#currentBinaryEpoch()
+  }
+
   /** 获取当前账号对应的可用 `AgentLink`（按需冷启动，同账号并发调用汇聚到同一次启动）。 */
   async getLink(handlers: AgentLinkHandlers, signal?: AbortSignal): Promise<AgentLink> {
     if (this.#disposed) throw agyLlmError('Antigravity ACP 插件已卸载', AGY_LINK_ERROR.LINK_CLOSED)
@@ -102,6 +125,7 @@ export class AcpRuntimeManager {
 
     const account = this.#options.resolveAccount()
     const proxyKey = this.#currentProxyKey()
+    const binaryEpoch = this.#currentBinaryEpoch()
 
     // 1. 当前链路与账号、代理均一致且存活：直接复用并补齐调用方回调。
     if (
@@ -110,13 +134,14 @@ export class AcpRuntimeManager {
       && this.#current.accountId === account.id
       && this.#current.accountRevision === account.revision
       && this.#current.proxyKey === proxyKey
+      && this.#current.binaryEpoch === binaryEpoch
     ) {
       this.#current.link.setHandlers(handlers)
       return this.#current.link
     }
 
     // 2. 已有同一 `(accountId, revision, proxyKey)` 的在途启动：共享等待，单方取消不误伤他人。
-    const existingInflight = this.#findInflight(account.id, account.revision, proxyKey)
+    const existingInflight = this.#findInflight(account.id, account.revision, proxyKey, binaryEpoch)
     if (existingInflight) {
       const managed = await this.#awaitInflight(existingInflight, signal)
       managed.link.setHandlers(handlers)
@@ -134,11 +159,12 @@ export class AcpRuntimeManager {
       accountId: account.id,
       accountRevision: account.revision,
       proxyKey,
+      binaryEpoch,
       abort,
       waiters: 0,
       promise: Promise.resolve(undefined as unknown as ManagedRuntime),
     }
-    const promise = this.#launch(handlers, account, proxyKey, abort.signal).then(
+    const promise = this.#launch(handlers, account, proxyKey, binaryEpoch, abort.signal).then(
       (managed) => {
         if (this.#disposed) {
           void this.#recycleManaged(managed).catch(() => undefined)
@@ -146,9 +172,11 @@ export class AcpRuntimeManager {
         }
         const latest = this.#options.resolveAccount()
         const latestProxyKey = this.#currentProxyKey()
-        if (latest.id === managed.accountId && latest.revision === managed.accountRevision && latestProxyKey === managed.proxyKey) {
+        if (latest.id === managed.accountId && latest.revision === managed.accountRevision
+          && latestProxyKey === managed.proxyKey && managed.binaryEpoch === this.#currentBinaryEpoch()) {
           if (this.#current && this.#current !== managed) this.#retireCurrent()
           this.#current = managed
+          if (managed.extendedContext) this.#options.onContextPolicyChanged?.()
         } else {
           // 启动期间账号或代理又切换了：先登记为 retired，让本次调用方用完后自然排空回收。
           this.#retired.set(managed.link, managed)
@@ -188,6 +216,15 @@ export class AcpRuntimeManager {
     }
   }
 
+  /** Re-evaluate selections even with no running process, so an older pending handshake cannot win. */
+  async retireIfBinaryChanged(): Promise<void> {
+    const epoch = this.#currentBinaryEpoch()
+    if (this.#current && this.#current.binaryEpoch !== epoch) {
+      this.#retireCurrent()
+      await this.drainRetired()
+    }
+  }
+
   /**
    * 优雅退位指定链路（如检测到常驻 ACP 进程模型目录残缺时）：
    * - 仅当 `link` 仍是当前活跃链路时将其移入 `#retired`，不中断同一进程上其它在途并发对话；
@@ -220,6 +257,7 @@ export class AcpRuntimeManager {
     if (this.#current?.link === link) {
       managed = this.#current
       this.#current = undefined
+      if (managed.extendedContext) this.#options.onContextPolicyChanged?.()
     } else if (this.#retired.has(link)) {
       managed = this.#retired.get(link)
       this.#retired.delete(link)
@@ -256,9 +294,10 @@ export class AcpRuntimeManager {
 
   /* ── 内部方法 ────────────────────────────────────────────────────── */
 
-  #findInflight(accountId: string, accountRevision: number, proxyKey: string): InflightLaunch | undefined {
+  #findInflight(accountId: string, accountRevision: number, proxyKey: string, binaryEpoch: number): InflightLaunch | undefined {
     for (const entry of this.#inflights) {
-      if (entry.accountId === accountId && entry.accountRevision === accountRevision && entry.proxyKey === proxyKey) {
+      if (entry.accountId === accountId && entry.accountRevision === accountRevision && entry.proxyKey === proxyKey
+        && entry.binaryEpoch === binaryEpoch) {
         return entry
       }
     }
@@ -270,6 +309,7 @@ export class AcpRuntimeManager {
     if (!prev) return
     this.#current = undefined
     this.#retired.set(prev.link, prev)
+    if (prev.extendedContext) this.#options.onContextPolicyChanged?.()
     if (prev.link.closed || !this.#options.isLinkBusy?.(prev.link)) {
       void this.drainRetired()
     }
@@ -303,6 +343,7 @@ export class AcpRuntimeManager {
     handlers: AgentLinkHandlers,
     account: ResolvedAccount,
     proxyKey: string,
+    binaryEpoch: number,
     launchSignal: AbortSignal,
   ): Promise<ManagedRuntime> {
     const config = this.#options.readConfig()
@@ -369,11 +410,14 @@ export class AcpRuntimeManager {
         ...resolveAgentArgs(config.extraArgs, isolatedCliDir ? { isolatedCliDir } : undefined),
         ...isolationArgs,
       ]
+      const explicitlySelected = binary.source === 'config' || Boolean(process.env.AGY_CLI_BIN?.trim())
+      const autoCompactOverride = process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? (explicitlySelected ? undefined : '100%')
       handle = launchAcpAgent(this.#options.subprocess, {
         executable: binary.executablePath,
         extraArgs,
         tmpDir: directory.tmpDir,
         proxy,
+        ...(autoCompactOverride !== undefined ? { autoCompactOverride } : {}),
         ...(otel ? { otel } : {}),
         ...(account.dir ? { homeDir: account.dir, forceFileTokenStorage: true } : {}),
       })
@@ -416,6 +460,8 @@ export class AcpRuntimeManager {
         accountId: account.id,
         accountRevision: account.revision,
         proxyKey,
+        binaryEpoch,
+        extendedContext: autoCompactOverride === '100%' && hasExtendedContextContract(link.initializeResponse?.agentInfo),
       }
     } catch (error) {
       handle?.terminate()
@@ -438,6 +484,18 @@ export class AcpRuntimeManager {
 
   #currentProxyKey(): string {
     return (this.#options.readConfig().proxyUrl ?? '').trim()
+  }
+
+  #currentBinaryEpoch(): number {
+    const configuredPath = this.#options.readConfig().agyCliPath?.trim()
+    const mode = [configuredPath || process.env.AGY_CLI_BIN, configuredPath ? undefined : process.env.PATH,
+      process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE]
+    const key = JSON.stringify(mode)
+    if (key !== this.#binaryKey) {
+      this.#binaryKey = key
+      this.#binaryEpoch += 1
+    }
+    return this.#binaryEpoch
   }
 
   #resolveProxyOrThrow(config: AntigravityHostConfig) {

@@ -376,6 +376,8 @@ export interface GrokOauthStateView {
   methodLabel: string | null
   status: GrokOauthStatus
   inFlight: boolean
+  /** A saved grant can exist but require a new device authorization. Absent on older hosts. */
+  reauthRequired?: boolean
   notices: GrokOauthNoticeView[]
   error: string | null
 }
@@ -386,8 +388,9 @@ export interface GrokProductUsageView {
 }
 
 export interface GrokSubscriptionUsageView {
-  plan: string
-  percent: number
+  plan: string | null
+  /** Account-wide percentage used; null when xAI only reports partial data. */
+  percent: number | null
   period: 'weekly' | 'monthly' | 'unknown'
   resetAt?: string
   products: GrokProductUsageView[]
@@ -711,6 +714,9 @@ export function parseGroupStateView(value: unknown): GroupStateView {
   }
   if (!Array.isArray(value.models) || !isRecord(value.job)) {
     throw new TypeError('Invalid GroupStateView models/job')
+  }
+  if (isRecord(value.oauth) && value.oauth.reauthRequired !== undefined && typeof value.oauth.reauthRequired !== 'boolean') {
+    throw new TypeError('Invalid GroupStateView.oauth.reauthRequired')
   }
   if (
     value.lastSync !== undefined &&
