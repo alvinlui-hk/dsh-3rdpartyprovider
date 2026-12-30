@@ -78,7 +78,7 @@ claude-fable-5-2 requires adaptive thinking; omit thinking or use thinking.type=
 
 ## 安裝
 
-以下安裝例子固定用 `2.6.3`。唔使先裝中間版本，亦唔好同時安裝兩份。如果 npm 暫時未列出呢個版本，可以用 GitHub Release 嘅 `.tgz` 附件。
+以下安裝例子固定用已發佈嘅 `2.6.3`。唔使先裝中間版本，亦唔好同時安裝兩份。如果連唔到 npm，可以用 GitHub Release 嘅 `.tgz` 附件。
 
 2.6.3 包含 Grok「重新登入」同模型發現修正。要搵新模型，請喺相應供應商卡片 **重新同步／掃描**；「模型」分頁嘅 **重新讀取清單** 唔會重新探測中轉、Grok 或 Coding Plan。Grok 只同步當前登入返回嘅聊天模型（未標價嘅亦可以同步）；網頁或 App 見到嘅型號唔代表同時經插件介面提供。
 
@@ -121,6 +121,8 @@ https://github.com/alvinlui-hk/dsh-3rdpartyprovider/releases/download/v2.6.3/alv
 ### 方法三：用 DSH 入面嘅 Agent
 
 要求 Agent「將目前 DSH profile 嘅 `@alvinlui-hk/dsh-starapi` 更新到 `2.6.3`，保留設定、登入同模型路由」。確認安裝結果係 `2.6.3`、`application: applied`（或者依介面提示正常重啟），唔好將包名貼去一般對話就當成安裝完成。
+
+其他裝置可以直接複製[完整更新 prompt](docs/upgrade-prompts/2.6.3.md)。
 
 ### 方法四：由本地源碼構建安裝
 
